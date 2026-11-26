@@ -1,0 +1,37 @@
+# Local firmware and proprietary materials
+/firmware/
+/firmware-cache/
+/official-images/
+/licence-records/
+*.elf
+*.mbn
+*.bin
+*.img
+*.img.*
+*.zst
+
+# Private device information and backups
+/edl-backups/
+/restore-logs/
+/backups/
+/script-snapshots/
+unoq-device.conf
+*.lock
+*.partial
+*.log
+
+# Local dependency builds
+/vendor/
+/plugin-experiments/
+/.dependency-build-*/
+
+# Python-generated files
+__pycache__/
+*.pyc
+.venv/
+
+# Credentials
+.env
+.env.*
+*.pem
+*.key

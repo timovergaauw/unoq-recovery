@@ -1,0 +1,175 @@
+# Arduino UNO Q Recovery
+
+## Local Firmware Acquisition edition
+
+Linux recovery utility for Arduino UNO Q.
+
+This edition preserves the existing raw eMMC backup and
+restore engines while acquiring the required original
+Firehose programmer locally on the user's computer.
+
+## Firmware distribution policy
+
+No original Arduino firmware archive or proprietary
+Firehose programmer is included.
+
+The application downloads a pinned official Arduino image,
+verifies its SHA-256 checksum and extracts the required
+programmer, licence and manifest locally.
+
+The original licence is presented for user acceptance.
+Acceptance is recorded locally and is not automatic.
+
+Firmware version: 20261109-806
+
+Local firmware storage:
+~/.local/share/unoq-recovery/
+
+## Ubuntu dependencies
+
+Install the required system packages:
+
+sudo apt install build-essential meson ninja-build \
+    pkg-config git python3 zstd libusb-1.0-0-dev \
+    libxml2-dev libzip-dev libudev-dev nbdkit \
+    nbdkit-plugin-dev libnbd-bin
+
+Optional development packages:
+help2man libcmocka-dev
+
+## Build dependencies
+
+Run as a normal user:
+
+    bash install-dependencies.sh
+
+The installer builds the preserved QDL revision and
+the modified no-reset NBD plugin.
+
+QDL revision:
+c72e7d152acd605de19b64ad4a605ae5b58a7cda
+
+The QDL licence is included under dependencies/.
+
+## Firmware acquisition
+
+Automatic official download and local extraction:
+
+    python3 -B unoq_acquire.py
+
+Alternatively, supply an existing verified official archive:
+
+    python3 -B unoq_acquire.py --archive /path/to/archive.tar.zst
+
+An existing valid cache takes precedence.
+
+## Device configuration
+
+Device-specific configuration is not distributed.
+Configure the original UNO Q device serial locally before
+using the backup or restore engines.
+
+USB access permissions must be configured appropriately.
+Do not run firmware acquisition as root.
+
+## Scope and safety
+
+The existing engines currently target the established
+32 GB eMMC geometry of 31268536320 bytes.
+
+This is a raw eMMC user-area backup, not a complete backup
+of every hardware storage region.
+
+It excludes separate eMMC hardware boot areas, RPMB,
+hardware fuses and STM32 firmware.
+
+Do not use on other Qualcomm devices or unsupported
+storage geometries.
+
+Restore overwrites the target eMMC user area.
+Use only verified backups from the original device.
+
+Backups and device configuration must remain private.
+
+## Validation status
+
+Existing backup functionality has previously been tested
+against actual eMMC data and an older backup.
+
+The restore mechanism has undergone prior verification,
+but the final physical restore has not been performed.
+
+The local acquisition modules and dependency installer
+have passed their initial integration and build checks.
+
+Fresh automatic network acquisition testing is pending.
+
+This is a development source distribution, not a certified
+production release.
+
+## Local Firmware Acquisition validation
+
+Completed on 2026-11-26.
+
+All eight Local Firmware Acquisition implementation stages passed.
+
+Verified functionality:
+
+- Automatic download from the official Arduino server.
+- Official archive size and SHA-256 verification.
+- Selective local extraction of the original Firehose programmer.
+- Byte-for-byte comparison against the previously used programmer.
+- Presentation of the original Qualcomm licence.
+- Explicit local licence acceptance.
+- Private local firmware cache and subsequent reuse.
+- Rejection of a corrupted programmer.
+- Rejection of an invalid licence acceptance record.
+- Integration with the existing backup and restore scripts.
+- Local compilation of QDL and the modified no-reset plugin.
+- Clean source distribution without proprietary firmware.
+
+## Development status
+
+This is a development release.
+
+The existing backup engine was previously validated against
+an older backup and actual eMMC data.
+
+Restore logic and safety checks were previously tested.
+A final physical restore has not been performed.
+
+Known limitations:
+
+- Fixed supported eMMC geometry of 31268536320 bytes.
+- Existing restore filename and operation-locking limitations.
+- Interrupted cache publication and installation recovery.
+- Downloaded materials may remain if licence acceptance is declined.
+- Manual device configuration and USB permission setup.
+- No automatic support for other Qualcomm devices.
+
+The tool backs up the accessible eMMC user area, not the
+separate STM32 microcontroller, RPMB, hardware boot areas
+or hardware fuses.
+
+## Licensing
+
+The original application source is licensed under the MIT
+License. See LICENSE.
+
+QDL and its modified source remain subject to the original
+BSD-3-Clause licence in dependencies/QDL-LICENSE.
+
+Original Arduino and Qualcomm firmware materials are not
+distributed with this repository and are not covered by
+the application's MIT licence.
+
+Required original firmware is acquired locally from the
+official Arduino download server and remains subject to
+its applicable original licence terms.
+
+## Independence
+
+This is an independent recovery utility.
+
+It is not an official Arduino or Qualcomm product and
+does not claim endorsement by either company.

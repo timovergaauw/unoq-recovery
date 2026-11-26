@@ -1,0 +1,12 @@
+diff --git a/src/nbdkit-qdl-plugin.c b/src/nbdkit-qdl-plugin.c
+index e15f68a..ae4ef32 100644
+--- a/src/nbdkit-qdl-plugin.c
++++ b/src/nbdkit-qdl-plugin.c
+@@ -138,7 +138,6 @@ static void qdl_plugin_unload(void)
+ 	if (!dev)
+ 		return;
+ 
+-	firehose_reset(dev);
+ 	qdl_close(dev);
+ 	qdl_deinit(dev);
+ 	dev = NULL;
