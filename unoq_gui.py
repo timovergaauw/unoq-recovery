@@ -1598,6 +1598,18 @@ def firmware_information(show_licence=False):
         print("Firmware cache:", cache)
         print("Licence records:", unoq_acquire.RECORDS)
 
+        if cache.is_symlink():
+            raise ValueError("Unsafe firmware cache symlink")
+
+        if cache.exists():
+            info = cache.lstat()
+
+            if not stat.S_ISDIR(info.st_mode):
+                raise ValueError("Invalid firmware cache directory")
+
+            if info.st_uid != os.getuid():
+                raise ValueError("Unexpected firmware cache owner")
+
         if not cache.exists():
             print("Firmware cache has not been created.")
             print("Use automatic firmware acquisition first.")
@@ -1649,6 +1661,18 @@ def firmware_information(show_licence=False):
                 )
 
                 timestamp = data.get("accepted_utc")
+
+                acceptance_valid = (
+                    matches
+                    and data.get("accepted") is True
+                    and isinstance(timestamp, str)
+                    and bool(timestamp.strip())
+                )
+
+                print(
+                    "Acceptance record fields valid:",
+                    acceptance_valid
+                )
 
                 print("\nLicence record:", record.name)
                 print("Expected fields match:", matches)
