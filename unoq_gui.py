@@ -11,7 +11,7 @@ import re
 import stat
 from datetime import datetime
 import tkinter as tk
-from tkinter import ttk, messagebox
+from tkinter import ttk, messagebox, filedialog
 from pathlib import Path
 
 BASE = Path(__file__).resolve().parent
@@ -174,7 +174,15 @@ class RecoveryApp:
         self.refresh_images()
         self.connect_backup_controls()
         self.connect_restore_controls()
+        self.connect_firmware_controls()
+        self.buttons["install"].configure(
+            command=self.install_dependencies
+        )
+        self.enabled_controls.add("install")
+        self.buttons["install"].state(["!disabled"])
 
+
+        self.root.after(1000, self.update_operation_timer)
         self.root.protocol("WM_DELETE_WINDOW", self.request_close)
         self.root.after(100, self.process_events)
 
@@ -379,7 +387,7 @@ class RecoveryApp:
         ttk.Button(
             footer,
             text="Save log",
-            state="disabled"
+            command=self.save_log
         ).pack(side="left", padx=4)
 
         ttk.Button(
@@ -1051,11 +1059,160 @@ class RecoveryApp:
              option, "--image", selected]
         )
 
+    def connect_firmware_controls(self):
+        self.buttons["download"].configure(
+            command=self.acquire_firmware
+        )
+
+        self.buttons["archive"].configure(
+            command=self.select_firmware_archive
+        )
+
+        for key in ("download", "archive"):
+            self.enabled_controls.add(key)
+            self.buttons[key].state(["!disabled"])
+
+        self.buttons["cache"].configure(
+            command=self.inspect_firmware_cache
+        )
+
+        self.buttons["licence"].configure(
+            command=self.show_firmware_licence
+        )
+
+        for key in ("cache", "licence"):
+            self.enabled_controls.add(key)
+            self.buttons[key].state(["!disabled"])
+
+    def inspect_firmware_cache(self):
+        if self.busy:
+            return
+
+        self.run_command(
+            "cache",
+            [
+                sys.executable, "-B",
+                str(BASE / "unoq_gui.py"),
+                "--inspect-cache"
+            ]
+        )
+
+    def show_firmware_licence(self):
+        if self.busy:
+            return
+
+        self.run_command(
+            "licence",
+            [
+                sys.executable, "-B",
+                str(BASE / "unoq_gui.py"),
+                "--show-licence"
+            ]
+        )
+
+    def install_dependencies(self):
+        if self.busy:
+            return
+
+        confirmed = messagebox.askyesno(
+            "Install recovery dependencies",
+            "Install or verify the required recovery dependencies?\n\n"
+            "Existing valid builds will be reused.\n"
+            "Installation may require several minutes.",
+            default="no",
+            parent=self.root
+        )
+
+        if not confirmed:
+            self.log("Dependency installation cancelled.")
+            return
+
+        self.run_interactive(
+            "install",
+            ["bash", "install-dependencies.sh"]
+        )
+
+    def acquire_firmware(self):
+        if self.busy:
+            return
+
+        self.run_interactive(
+            "download",
+            [
+                sys.executable, "-B",
+                "unoq_acquire.py"
+            ]
+        )
+
+    def select_firmware_archive(self):
+        if self.busy:
+            return
+
+        selected = filedialog.askopenfilename(
+            title="Select official Arduino UNO Q firmware archive",
+            filetypes=[
+                ("Arduino firmware archive", "*.tar.zst"),
+                ("All files", "*")
+            ],
+            parent=self.root
+        )
+
+        if not selected:
+            return
+
+        archive = Path(selected)
+
+        try:
+            info = archive.lstat()
+
+            if not stat.S_ISREG(info.st_mode):
+                raise ValueError("Not a regular archive file")
+
+        except (OSError, ValueError) as exc:
+            messagebox.showerror(
+                "Invalid archive",
+                str(exc),
+                parent=self.root
+            )
+            return
+
+        self.run_interactive(
+            "archive",
+            [
+                sys.executable, "-B",
+                "unoq_acquire.py",
+                "--archive", str(archive)
+            ]
+        )
+
+    def update_operation_timer(self):
+        import time
+
+        if self.busy:
+            started = getattr(self, "operation_started", None)
+
+            if started is not None:
+                elapsed = int(time.monotonic() - started)
+                hours, remainder = divmod(elapsed, 3600)
+                minutes, seconds = divmod(remainder, 60)
+
+                duration = f"{hours:02d}:{minutes:02d}:{seconds:02d}"
+
+                self.operation.set(
+                    f"Running: {self.active_operation} | {duration}"
+                )
+
+        self.root.after(1000, self.update_operation_timer)
+
     def run_command(self, key, argv):
         if self.busy:
             return
 
+        import time
+
         self.busy = True
+        self.operation_started = time.monotonic()
+        self.active_operation = key
 
         for button in self.buttons.values():
             button.state(["disabled"])
@@ -1081,11 +1238,89 @@ class RecoveryApp:
             self.events.put(("output", str(exc)))
             self.events.put(("finished", (key, 1, "")))
 
+    def recorded_terminal_worker(self, argv):
+        import tempfile
+        import time
+        import codecs
+
+        separator = argv.index("--")
+        terminal = list(argv[:separator + 1])
+        command = list(argv[separator + 1:])
+
+        if not command:
+            raise ValueError("Missing interactive command")
+
+        with tempfile.TemporaryDirectory(
+            prefix="unoq-gui-terminal-"
+        ) as directory:
+
+            recording = Path(directory) / "output.log"
+
+            fd = os.open(
+                recording,
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL,
+                0o600
+            )
+            os.close(fd)
+
+            wrapped = terminal + [
+                "/usr/bin/script",
+                "--quiet",
+                "--return",
+                "--flush",
+                "--command", "exec " + shlex.join(command),
+                "--log-out", str(recording)
+            ]
+
+            decoder = codecs.getincrementaldecoder(
+                "utf-8"
+            )(errors="replace")
+
+            with recording.open("rb") as reader:
+                with subprocess.Popen(
+                    wrapped,
+                    cwd=BASE,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    shell=False
+                ) as process:
+
+                    while True:
+                        data = reader.read(65536)
+
+                        if data:
+                            output = decoder.decode(data)
+                            self.events.put(
+                                ("terminal_output", output)
+                            )
+                            continue
+
+                        if process.poll() is not None:
+                            remaining = reader.read()
+
+                            output = decoder.decode(
+                                remaining, final=True
+                            )
+
+                            if output:
+                                self.events.put(
+                                    ("terminal_output", output)
+                                )
+
+                            return process.returncode
+
+                        time.sleep(0.1)
+
     def command_worker(self, key, argv):
         result = 1
         captured = []
 
         try:
+            if argv[0] == "gnome-terminal" and "--" in argv:
+                result = self.recorded_terminal_worker(argv)
+                return
+
             with subprocess.Popen(
                 argv,
                 cwd=BASE,
@@ -1124,7 +1359,10 @@ class RecoveryApp:
             except queue.Empty:
                 break
 
-            if event == "output":
+            if event == "terminal_output":
+                self.append_terminal_output(payload)
+
+            elif event == "output":
                 self.log(payload)
 
             elif event == "finished":
@@ -1209,6 +1447,59 @@ class RecoveryApp:
         self.console.insert("end", str(message) + "\n")
         self.console.see("end")
         self.console.configure(state="disabled")
+
+    def append_terminal_output(self, output):
+        output = re.sub(
+            r"\x1b\[[0-?]*[ -/]*[@-~]",
+            "",
+            output
+        )
+
+        output = output.replace("\r\n", "\n")
+        output = output.replace("\r", "\n")
+
+        self.console.configure(state="normal")
+        self.console.insert("end", output)
+        self.console.see("end")
+        self.console.configure(state="disabled")
+
+    def save_log(self):
+        selected = filedialog.asksaveasfilename(
+            title="Save recovery operation log",
+            defaultextension=".log",
+            initialfile=datetime.now().strftime(
+                "unoq-recovery-%Y%m%d-%H%M%S.log"
+            ),
+            filetypes=[
+                ("Log files", "*.log"),
+                ("Text files", "*.txt")
+            ],
+            parent=self.root
+        )
+
+        if not selected:
+            return
+
+        try:
+            content = self.console.get("1.0", "end-1c")
+
+            fd = os.open(
+                selected,
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL,
+                0o600
+            )
+
+            with os.fdopen(fd, "w", encoding="utf-8") as output:
+                output.write(content + "\n")
+
+            self.log("Log saved: " + selected)
+
+        except (OSError, ValueError) as exc:
+            messagebox.showerror(
+                "Cannot save log",
+                str(exc),
+                parent=self.root
+            )
 
     def clear_log(self):
         self.console.configure(state="normal")
@@ -1296,7 +1587,90 @@ def validate_local_image(name):
         return 1
 
 
+def firmware_information(show_licence=False):
+    import unoq_extract
+    import unoq_acquire
+    import json
+
+    try:
+        cache = Path(unoq_extract.CACHE)
+
+        print("Firmware cache:", cache)
+        print("Licence records:", unoq_acquire.RECORDS)
+
+        if not cache.exists():
+            print("Firmware cache has not been created.")
+            print("Use automatic firmware acquisition first.")
+            return 0
+
+        for directory in sorted(cache.iterdir()):
+            if directory.name.startswith("."):
+                continue
+
+            if directory.is_symlink() or not directory.is_dir():
+                print("Excluded unsafe entry:", directory.name)
+                continue
+
+            print("\nCache entry:", directory.name)
+
+            for item in sorted(directory.iterdir()):
+                info = item.lstat()
+
+                if not stat.S_ISREG(info.st_mode):
+                    print("Excluded unsafe file:", item.name)
+                    continue
+
+                print(f"  {item.name}: {info.st_size:,} bytes")
+
+                if show_licence and item.name == "LICENSE":
+                    if info.st_size > 1000000:
+                        raise ValueError("Unexpected licence size")
+
+                    print("\n=== Original firmware licence ===")
+                    print(item.read_text(encoding="ascii"))
+
+        records = Path(unoq_acquire.RECORDS)
+
+        if records.is_dir() and not records.is_symlink():
+            for record in sorted(records.glob("*.json")):
+                if not stat.S_ISREG(record.lstat().st_mode):
+                    continue
+
+                if record.stat().st_size > 65536:
+                    continue
+
+                data = json.loads(
+                    record.read_text(encoding="utf-8")
+                )
+
+                matches = all(
+                    data.get(key) == value
+                    for key, value in unoq_acquire.EXPECTED.items()
+                )
+
+                timestamp = data.get("accepted_utc")
+
+                print("\nLicence record:", record.name)
+                print("Expected fields match:", matches)
+                print("Recorded timestamp:", timestamp)
+
+        print("\nInspection complete.")
+        print("Acquisition engine remains authoritative.")
+        return 0
+
+    except (OSError, ValueError, TypeError) as exc:
+        print("ERROR:", exc, file=sys.stderr)
+        return 1
+
+
 def main():
+    if sys.argv[1:] == ["--inspect-cache"]:
+        raise SystemExit(firmware_information())
+
+    if sys.argv[1:] == ["--show-licence"]:
+        raise SystemExit(firmware_information(True))
+
+
     if len(sys.argv) == 3 and sys.argv[1] == "--validate-image":
         raise SystemExit(validate_local_image(sys.argv[2]))
 
