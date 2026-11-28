@@ -18,10 +18,18 @@ SERIAL=$(sed -nE "s/^SERIAL='([[:xdigit:]]+)'$/\\1/p" "$CONFIG")
   printf 'ERROR: Invalid UNO Q serial in %s\n' "$CONFIG" >&2
   exit 1
 }
-EXPECTED_BYTES=31268536320
+EXPECTED_BYTES=0
 SECTOR_SIZE=512
-TOTAL_SECTORS=61071360
+TOTAL_SECTORS=0
 CHUNK_SECTORS=131072
+
+supported_geometry() {
+  case "${1:-}" in
+    31268536320) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 # Resolve paths from the installed helper location; the launcher passes its
 # installation directory explicitly. Neither mode assumes a username.
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
@@ -137,7 +145,13 @@ for f in "$IMAGE" "$CHECKSUM" "$QDL" "$PLUGIN"; do
 done
 [[ -x "$QDL" ]] || fail 'QDL executable missing or not executable'
 [[ -r "$IMAGE" && -r "$CHECKSUM" ]] || fail 'Image/checksum not readable'
-[[ $(stat -c %s -- "$IMAGE") == "$EXPECTED_BYTES" ]] || fail 'Image size mismatch'
+EXPECTED_BYTES=$(stat -c %s -- "$IMAGE") ||
+  fail 'Could not determine image size'
+
+supported_geometry "$EXPECTED_BYTES" ||
+  fail "Unsupported backup image capacity: $EXPECTED_BYTES"
+
+TOTAL_SECTORS=$((EXPECTED_BYTES / SECTOR_SIZE))
 [[ ! -L "$IMAGE" && ! -L "$CHECKSUM" ]] || fail 'Refusing symlinked raw image or checksum'
 
 # Shared exclusive backup/restore operation lock.
@@ -272,7 +286,7 @@ check_capacity() {
   local capacity
   # The plugin has no proven serial-selection setting. Only query after
   # check_device has established exactly one EDL target.
-  capacity=$(nbdkit -r -U - "$PLUGIN" "programmer=$PROGRAMMER" storage=emmc lun=0 \
+  capacity=$(nbdkit -r -U - "$PLUGIN" "programmer=$PROGRAMMER" "serial=$SERIAL" storage=emmc lun=0 \
     --run 'nbdinfo --size "$uri"') || fail 'Read-only hardware capacity query failed'
   [[ "$capacity" == "$EXPECTED_BYTES" ]] || fail "eMMC capacity mismatch: $capacity"
   printf 'PASS: eMMC capacity %s bytes\n' "$capacity"
@@ -290,7 +304,7 @@ prepare_snapshot() {
   SNAPSHOT_DIR=$(mktemp -d "$RECOVERY_DIR/.uno-q-flash-snapshot.XXXXXXXX") || fail 'Could not create private snapshot directory'
   chmod 700 -- "$SNAPSHOT_DIR"
   SOURCE_IMAGE="$SNAPSHOT_DIR/$IMAGE_NAME"
-  printf 'Copying raw EDL image to independent flash snapshot (29.1 GiB); please wait...\n'
+  printf 'Copying raw EDL image to independent flash snapshot (%s bytes); please wait...\n' "$EXPECTED_BYTES"
   cp --reflink=never --sparse=never -- "$IMAGE" "$SOURCE_IMAGE" || fail 'Snapshot copy failed'
   [[ $(stat -c %s -- "$SOURCE_IMAGE") == "$EXPECTED_BYTES" ]] || fail 'Snapshot size mismatch'
   SOURCE_SHA=$(sha256sum -- "$SOURCE_IMAGE" | awk '{print $1}')
@@ -312,7 +326,7 @@ info 'Checking UNO Q identity'
 check_device
 if [[ "$MODE" == --dry-run-no-capacity ]]; then
   info 'Skipping live hardware capacity query (dry run only)'
-  printf 'NOTICE: Expected capacity %s bytes is from prior verified device checks, NOT rechecked now.\n' "$EXPECTED_BYTES"
+  printf 'NOTICE: Expected capacity %s bytes is derived from the selected image, NOT checked against hardware now.\n' "$EXPECTED_BYTES"
   printf 'A dry run without live capacity verification does NOT establish readiness for flashing.\n'
 else
   info 'Checking hardware capacity (read-only)'
@@ -365,7 +379,7 @@ if [[ "$MODE" == --dry-run || "$MODE" == --dry-run-no-capacity ]]; then
   exit 0
 fi
 
-[[ -t 0 && -t 1 ]] || fail 'Flashing requires an interactive terminal'
+[[ -t 0 && -t 3 ]] || fail 'Flashing requires an interactive terminal'
 printf '\nDANGER: THIS OVERWRITES ALL %s BYTES OF THE UNO Q eMMC USER AREA.\n' "$EXPECTED_BYTES"
 printf 'The selected image SHA-256 was verified. Filesystem cleanliness, device provenance and bootability are not established by this checksum.\n'
 printf 'boot0, boot1 and RPMB are NOT restored. A failed write can leave the board unbootable.\n'

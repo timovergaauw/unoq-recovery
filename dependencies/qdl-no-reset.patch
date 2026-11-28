@@ -1,8 +1,62 @@
 diff --git a/src/nbdkit-qdl-plugin.c b/src/nbdkit-qdl-plugin.c
-index e15f68a..ae4ef32 100644
 --- a/src/nbdkit-qdl-plugin.c
 +++ b/src/nbdkit-qdl-plugin.c
-@@ -138,7 +138,6 @@ static void qdl_plugin_unload(void)
+@@ -24,6 +24,7 @@
+ bool qdl_debug;
+ 
+ static const char *config_programmer;
++static const char *config_serial;
+ static enum qdl_storage_type config_storage = QDL_STORAGE_UFS;
+ static int config_lun = 1;
+ 
+@@ -47,6 +48,13 @@
+ 		config_programmer = nbdkit_absolute_path(value);
+ 		if (!config_programmer)
+ 			return -1;
++	} else if (!strcmp(key, "serial")) {
++		if (strlen(value) != 8 ||
++		    strspn(value, "0123456789abcdefABCDEF") != 8) {
++			nbdkit_error("invalid UNO Q serial");
++			return -1;
++		}
++		config_serial = value;
+ 	} else if (!strcmp(key, "storage")) {
+ 		config_storage = decode_storage_type(value);
+ 		if (config_storage == QDL_STORAGE_UNKNOWN) {
+@@ -67,6 +75,11 @@
+ 
+ static int qdl_plugin_config_complete(void)
+ {
++	if (!config_serial) {
++		nbdkit_error("the 'serial' parameter is required");
++		return -1;
++	}
++
+ 	if (!config_programmer) {
+ 		nbdkit_error("the 'programmer' parameter is required");
+ 		return -1;
+@@ -88,7 +101,7 @@
+ 		return -1;
+ 	}
+ 
+-	if (qdl_open(d, NULL)) {
++	if (qdl_open(d, config_serial)) {
+ 		nbdkit_error("failed to open EDL device");
+ 		goto err_deinit;
+ 	}
+@@ -113,6 +126,11 @@
+ 
+ 	if (firehose_getsize(d, config_lun, &sector_size, &num_sectors) < 0) {
+ 		nbdkit_error("failed to query size of LUN %d", config_lun);
++		goto err_close;
++	}
++
++	if (sector_size != 512) {
++		nbdkit_error("unsupported sector size %zu", sector_size);
+ 		goto err_close;
+ 	}
+ 
+@@ -138,7 +156,6 @@
  	if (!dev)
  		return;
  

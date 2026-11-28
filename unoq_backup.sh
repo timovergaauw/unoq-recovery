@@ -19,15 +19,24 @@ SERIAL=$(sed -nE "s/^SERIAL='([[:xdigit:]]+)'$/\\1/p" "$CONFIG")
   printf 'ERROR: Invalid UNO Q serial in %s\n' "$CONFIG" >&2
   exit 1
 }
-EXPECTED_BYTES=31268536320
+EXPECTED_BYTES=0
 SECTOR_SIZE=512
 CHUNK_SECTORS=131072
+
+supported_geometry() {
+  case "${1:-}" in
+    31268536320) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 TOTAL_SECTORS=$((EXPECTED_BYTES / SECTOR_SIZE))
 TOTAL_CHUNKS=$(((TOTAL_SECTORS + CHUNK_SECTORS - 1) / CHUNK_SECTORS))
 # Discover the installation directory from the script's own location.
 # This works for any Linux username and does not depend on $HOME or $PWD.
 BASE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 QDL="$BASE/vendor/qdl/build/qdl"
+PLUGIN="$BASE/plugin-experiments/qdl-no-reset/build-no-reset/nbdkit-qdl-plugin.so"
 PROGRAMMER=""
 DEST="$BASE/edl-backups"
 MODE="${1:---help}"
@@ -110,7 +119,7 @@ check_image_offline() {
   [[ -f "$img" && -r "$img" && ! -L "$img" ]] || { printf 'FAIL: unreadable or symlinked image: %s\n' "$img"; return 1; }
   size=$(stat -c %s -- "$img") || return 1
   printf 'Image: %s\nBytes: %s\n' "$img" "$size"
-  [[ "$size" == "$EXPECTED_BYTES" ]] || { printf 'FAIL: image size differs from expected %s\n' "$EXPECTED_BYTES"; return 1; }
+  supported_geometry "$size" || { printf 'FAIL: unsupported image capacity: %s\n' "$size"; return 1; }
   [[ -f "$manifest" && -r "$manifest" && ! -L "$manifest" ]] || { printf 'FAIL: missing/read-protected checksum: %s\n' "$manifest"; return 1; }
   [[ $(wc -l < "$manifest") -eq 1 ]] || { printf 'FAIL: checksum must have one line\n'; return 1; }
   stored=$(cat -- "$manifest")
@@ -149,10 +158,12 @@ if [[ "$MODE" == '--status' ]]; then
   exit 0
 fi
 
-for cmd in bash date mkdir mktemp stat sha256sum awk wc df flock tee rm dd mv sync sleep cmp readlink basename cat; do
+for cmd in nbdkit nbdinfo bash date mkdir mktemp stat sha256sum awk wc df flock tee rm dd mv sync sleep cmp readlink basename cat; do
   command -v "$cmd" >/dev/null 2>&1 || fail "Missing command: $cmd"
 done
 [[ -x "$QDL" ]] || fail "QDL not executable: $QDL"
+[[ -f "$PLUGIN" && -r "$PLUGIN" && ! -L "$PLUGIN" ]] ||
+  fail "Missing or invalid NBD capacity plugin: $PLUGIN"
 # Shared exclusive backup/restore operation lock.
 LOCK_FILE="$BASE/.uno-q-edl-exclusive.lock"
 [[ ! -L "$LOCK_FILE" ]] || fail "Refusing symlinked operation lock"
@@ -170,8 +181,8 @@ PROGRAMMER="$(python3 -B "$BASE/unoq_acquire.py")" ||
 [[ -d "$BASE" ]] || fail "Recovery directory missing: $BASE"
 mkdir -p -- "$DEST"
 [[ -d "$DEST" && -w "$DEST" ]] || fail "Destination not writable: $DEST"
-# This lock is NOT shared with old restore scripts; do not run any other
-# QDL, nbdkit, or restore commands while this tool is running.
+# Backup and restore share the operation lock within this installation.
+# Do not run external QDL or nbdkit commands concurrently.
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)-$$"
 LOG="$DEST/uno-q-edl-$MODE-$STAMP.log"
 exec > >(tee -a -- "$LOG") 2>&1
@@ -202,11 +213,27 @@ check_identity() {
 printf '\n== Identity check ==\n'
 check_identity
 
-# A full capacity query with nbdkit caused temporary USB disappearance in
-# previous testing. We deliberately avoid that operation in this first tool.
-# The fixed expected capacity is checked against the *resulting* image size;
-# identity and QDL read access are verified here. Do not mistake this for a
-# fresh hardware-capacity query.
+
+printf '\n== Read-only hardware capacity query ==\n'
+
+EXPECTED_BYTES=$(nbdkit -r -U - "$PLUGIN" \
+  "programmer=$PROGRAMMER" "serial=$SERIAL" storage=emmc lun=0 \
+  --run 'nbdinfo --size "$uri"') ||
+  fail 'Read-only hardware capacity query failed'
+
+supported_geometry "$EXPECTED_BYTES" ||
+  fail "Unsupported eMMC capacity: $EXPECTED_BYTES"
+
+TOTAL_SECTORS=$((EXPECTED_BYTES / SECTOR_SIZE))
+TOTAL_CHUNKS=$(((TOTAL_SECTORS + CHUNK_SECTORS - 1) / CHUNK_SECTORS))
+
+printf 'PASS: eMMC capacity %s bytes\n' "$EXPECTED_BYTES"
+printf 'PASS: %s sectors in %s chunks\n' "$TOTAL_SECTORS" "$TOTAL_CHUNKS"
+
+printf '\n== Waiting for EDL after capacity query ==\n'
+check_identity
+
+
 printf '\n== Read-only QDL probe ==\n'
 WORK=$(mktemp -d "$DEST/.edl-temp.XXXXXXXX") || fail 'Cannot create temporary directory'
 "$QDL" --storage=emmc --serial="$SERIAL" --skip-reset \
