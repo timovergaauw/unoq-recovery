@@ -16,7 +16,7 @@ fail() {
 echo "=== UNO Q recovery dependency installer ==="
 
 for cmd in python3 meson ninja pkg-config git tar zstd \
-           sha256sum cc nbdkit nbdinfo
+           sha256sum cc nbdkit nbdinfo flock stat cmp
 do
     command -v "$cmd" >/dev/null 2>&1 ||
         fail "Missing dependency: $cmd"
@@ -27,14 +27,116 @@ done
     sha256sum --strict -c SHA256SUMS
 )
 
+LOCK="$BASE/.uno-q-edl-exclusive.lock"
+
+[[ ! -L "$LOCK" ]] ||
+    fail "Refusing symlinked operation lock"
+
+if [[ -e "$LOCK" ]]; then
+    [[ -f "$LOCK" && -O "$LOCK" ]] ||
+        fail "Unsafe operation lock"
+fi
+
+exec 9>>"$LOCK"
+
+flock -n 9 ||
+    fail "Another recovery or installation operation is running"
+
 QDL="$BASE/vendor/qdl"
 PLUGIN="$BASE/plugin-experiments/qdl-no-reset"
 
+STATE="$BASE/.dependency-install-state"
+QDL_BIN="$QDL/build/qdl"
+PLUGIN_BIN="$PLUGIN/build-no-reset/nbdkit-qdl-plugin.so"
+
+for parent in "$BASE/vendor" "$BASE/plugin-experiments"
+do
+    [[ ! -L "$parent" ]] ||
+        fail "Symlinked dependency parent: $parent"
+
+    if [[ -e "$parent" ]]; then
+        [[ -d "$parent" && -O "$parent" ]] ||
+            fail "Unsafe dependency parent: $parent"
+    fi
+done
+
 for target in "$QDL" "$PLUGIN"
 do
-    [[ ! -e "$target" && ! -L "$target" ]] ||
-        fail "Destination already exists: $target"
+    [[ ! -L "$target" ]] ||
+        fail "Symlinked dependency directory: $target"
+
+    if [[ -e "$target" ]]; then
+        [[ -d "$target" && -O "$target" ]] ||
+            fail "Unsafe dependency directory: $target"
+    fi
 done
+
+[[ ! -L "$STATE" ]] ||
+    fail "Symlinked installation state"
+
+if [[ -e "$STATE" ]]; then
+    [[ -f "$STATE" && -O "$STATE" ]] ||
+        fail "Unsafe installation state"
+fi
+
+fingerprint() {
+    (
+        cd "$BASE"
+
+        sha256sum --             dependencies/SHA256SUMS             dependencies/qdl-source.tar.gz             dependencies/qdl-no-reset.patch             vendor/qdl/build/qdl             plugin-experiments/qdl-no-reset/build-no-reset/nbdkit-qdl-plugin.so
+    )
+}
+
+validate_binaries() {
+    [[ -f "$QDL_BIN" && -x "$QDL_BIN" &&
+       ! -L "$QDL_BIN" ]] || return 1
+
+    [[ -f "$PLUGIN_BIN" && -r "$PLUGIN_BIN" &&
+       ! -L "$PLUGIN_BIN" ]] || return 1
+
+    "$QDL_BIN" --help >/dev/null 2>&1 || return 1
+
+    nbdkit --dump-plugin "$PLUGIN_BIN"         >/dev/null 2>&1 || return 1
+
+    local output
+
+    if output=$(nbdkit -f -r -U - "$PLUGIN_BIN"         programmer=/nonexistent.elf         --run true 2>&1); then
+        return 1
+    fi
+
+    [[ "$output" == *"the 'serial' parameter is required"* ]]
+}
+
+if [[ -f "$STATE" ]] && validate_binaries; then
+    if current=$(fingerprint) &&
+       [[ "$current" == "$(cat -- "$STATE")" ]]; then
+
+        echo "PASS: Existing dependency installation verified"
+        echo "No rebuild required."
+        exit 0
+    fi
+fi
+
+# Preserve previous or incomplete installations.
+# Never recursively delete an existing dependency tree.
+
+if [[ -e "$QDL" || -e "$PLUGIN" || -e "$STATE" ]]; then
+    SAVED=$(mktemp -d "$BASE/.dependency-preserved-XXXXXXXX")
+
+    echo "Preserving previous installation: $SAVED"
+
+    if [[ -e "$STATE" ]]; then
+        mv -- "$STATE" "$SAVED/install-state"
+    fi
+
+    if [[ -e "$QDL" ]]; then
+        mv -- "$QDL" "$SAVED/qdl"
+    fi
+
+    if [[ -e "$PLUGIN" ]]; then
+        mv -- "$PLUGIN" "$SAVED/qdl-no-reset"
+    fi
+fi
 
 WORK="$(mktemp -d "$BASE/.dependency-build-XXXXXXXX")"
 
@@ -87,11 +189,20 @@ test -x "$QDL/build/qdl" ||
 test -f "$PLUGIN/build-no-reset/nbdkit-qdl-plugin.so" ||
     fail "Modified plugin not produced"
 
+echo "=== Validate installed dependencies ==="
+
+validate_binaries ||
+    fail "Installed dependency validation failed"
+
+fingerprint > "$WORK/install-state"
+
+chmod 600 "$WORK/install-state"
+
+mv -- "$WORK/install-state" "$STATE"
+
 echo "=== Installed dependency fingerprints ==="
 
-sha256sum \
-    "$QDL/build/qdl" \
-    "$PLUGIN/build-no-reset/nbdkit-qdl-plugin.so"
+cat -- "$STATE"
 
 echo "PASS: Dependency installation complete"
 echo "No firmware downloaded."

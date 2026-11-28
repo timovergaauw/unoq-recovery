@@ -24,6 +24,8 @@ unoq-device.conf
 /vendor/
 /plugin-experiments/
 /.dependency-build-*/
+/.dependency-preserved-*/
+/.dependency-install-state
 
 # Python-generated files
 __pycache__/

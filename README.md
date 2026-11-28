@@ -59,7 +59,24 @@ Run as a normal user:
     bash install-dependencies.sh
 
 The installer builds the preserved QDL revision and
-the modified no-reset NBD plugin.
+the modified no-reset, serial-targeted NBD plugin.
+
+Running the installer again validates and reuses a
+complete current installation.
+
+Incomplete, outdated or unverified dependency trees
+are preserved in private .dependency-preserved-*
+directories before rebuilding.
+
+An installation fingerprint is published only after
+successful compilation and binary validation.
+
+The installer shares the backup/restore operation lock.
+Do not run external QDL tools during installation.
+
+Preserved dependency directories consume disk space.
+They may be removed manually after confirming that
+the replacement installation works.
 
 QDL revision:
 c72e7d152acd605de19b64ad4a605ae5b58a7cda
