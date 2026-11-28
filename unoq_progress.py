@@ -7,6 +7,11 @@ from dataclasses import dataclass, field
 TOTAL_BYTES = 31268536320
 CHUNK_BYTES = 64 * 1024 * 1024
 TOTAL_CHUNKS = 466
+TOTAL_SECTORS = TOTAL_BYTES // 512
+
+TRANSFER_PATTERN = re.compile(
+    r"UNOQ_TRANSFER: sectors=([0-9]+) total=([0-9]+)"
+)
 
 CHUNK_PATTERN = re.compile(
     r"PASS: chunk ([0-9]+)/([0-9]+)"
@@ -29,6 +34,8 @@ class ProgressTracker:
         default_factory=time.monotonic
     )
     write_completed: bool = False
+    transferred_bytes: int = 0
+    phase_completed_at: float | None = None
     all_chunks_observed: bool = False
     success_marker: bool = False
     finished: bool = False
@@ -44,6 +51,7 @@ class ProgressTracker:
         self.completed_chunks = 0
         self.total_bytes = total
         self.phase_started = time.monotonic()
+        self.phase_completed_at = None
 
     @property
     def percentage(self):
@@ -57,7 +65,13 @@ class ProgressTracker:
 
     @property
     def speed(self):
-        elapsed = time.monotonic() - self.phase_started
+        if self.finished:
+            return None
+
+        end = self.phase_completed_at
+        if end is None:
+            end = time.monotonic()
+        elapsed = end - self.phase_started
 
         if elapsed <= 0 or not self.completed_bytes:
             return None
@@ -67,6 +81,9 @@ class ProgressTracker:
     @property
     def eta(self):
         speed = self.speed
+
+        if self.finished or self.phase_completed_at is not None:
+            return None
 
         if not speed or not self.total_bytes:
             return None
@@ -112,7 +129,7 @@ class ProgressTracker:
                 self.set_phase("Testing device communication")
 
             elif line.startswith("== DESTRUCTIVE WRITE:"):
-                self.set_phase("Writing eMMC")
+                self.set_phase("Writing eMMC", TOTAL_BYTES)
 
             elif line.startswith("== Readback:"):
                 self.write_completed = True
@@ -175,6 +192,38 @@ class ProgressTracker:
             ):
                 self.success_marker = True
 
+        transfer = TRANSFER_PATTERN.fullmatch(line)
+
+        if transfer:
+            if (
+                self.operation != "flash"
+                or self.phase != "Writing eMMC"
+            ):
+                return
+
+            sectors = int(transfer.group(1))
+            total = int(transfer.group(2))
+
+            if total != TOTAL_SECTORS:
+                return
+
+            if not 0 < sectors <= TOTAL_SECTORS:
+                return
+
+            transferred = sectors * 512
+
+            if transferred <= self.transferred_bytes:
+                return
+
+            self.transferred_bytes = transferred
+            self.completed_bytes = transferred
+
+            if transferred == TOTAL_BYTES:
+                self.phase_completed_at = time.monotonic()
+                self.phase = "Awaiting write acknowledgement"
+
+            return
+
         match = CHUNK_PATTERN.fullmatch(line)
 
         if not match:
@@ -216,6 +265,8 @@ class ProgressTracker:
             number * CHUNK_BYTES,
             TOTAL_BYTES
         )
+        if self.completed_bytes == TOTAL_BYTES:
+            self.phase_completed_at = time.monotonic()
 
     def finish(self, exit_code):
         if self.finished:
@@ -225,6 +276,8 @@ class ProgressTracker:
             self.process_line(self._pending)
             self._pending = ""
 
+        if self.phase_completed_at is None:
+            self.phase_completed_at = time.monotonic()
         self.finished = True
 
         tracked = self.operation in (

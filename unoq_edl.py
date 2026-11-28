@@ -50,11 +50,12 @@ REQUIRED_COMMANDS = (
 )
 
 FINGERPRINT_FILES = (
-    "dependencies/SHA256SUMS",
-    "dependencies/qdl-source.tar.gz",
-    "dependencies/qdl-no-reset.patch",
-    "vendor/qdl/build/qdl",
-    "plugin-experiments/qdl-no-reset/build-no-reset/nbdkit-qdl-plugin.so",
+    'dependencies/SHA256SUMS',
+    'dependencies/qdl-source.tar.gz',
+    'dependencies/qdl-no-reset.patch',
+    'dependencies/qdl-transfer-progress.patch',
+    'vendor/qdl/build/qdl',
+    'plugin-experiments/qdl-no-reset/build-no-reset/nbdkit-qdl-plugin.so',
 )
 
 
@@ -232,7 +233,7 @@ def check_dependencies():
         )
 
     if not os.access(
-        BASE / FINGERPRINT_FILES[3], os.X_OK
+        BASE / "vendor/qdl/build/qdl", os.X_OK
     ):
         raise RuntimeError("QDL is not executable")
 

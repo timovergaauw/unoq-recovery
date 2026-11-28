@@ -13,13 +13,14 @@ from datetime import datetime
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
 from pathlib import Path
+from unoq_progress import ProgressTracker
 
 BASE = Path(__file__).resolve().parent
 BACKUPS = BASE / "edl-backups"
 
 SUPPORTED_BYTES = 31268536320
 SUPPORTED_MODEL = "Arduino UNO Q — 4 GB RAM / 32 GB eMMC"
-GUI_VERSION = "0.3.0-beta"
+GUI_VERSION = "0.3.1-beta"
 
 IMAGE_PATTERN = re.compile(
     r"uno-q-emmc-edl-[A-Za-z0-9._-]+\.img"
@@ -87,6 +88,133 @@ def discover_images(directory):
 
     return images, rejected
 
+
+
+
+class RecoveryProgressBar(tk.Canvas):
+    """Theme-independent graphical progress indicator."""
+
+    def __init__(self, master, **kwargs):
+        self._mode = kwargs.pop("mode", "determinate")
+        self._maximum = float(kwargs.pop("maximum", 100))
+        self._value = float(kwargs.pop("value", 0))
+        self._job = None
+        self._position = 0
+        self._interval = 15
+
+        kwargs.pop("orient", None)
+        kwargs.pop("length", None)
+        kwargs.pop("style", None)
+        kwargs.pop("variable", None)
+
+        super().__init__(
+            master,
+            height=18,
+            background="#d0d0d0",
+            highlightthickness=1,
+            highlightbackground="#909090",
+            borderwidth=0,
+            **kwargs
+        )
+
+        self.bind("<Configure>", self._redraw)
+
+    def _redraw(self, event=None):
+        self.delete("progress")
+
+        width = max(1, self.winfo_width() - 2)
+        height = max(1, self.winfo_height() - 2)
+
+        if self._mode == "indeterminate":
+            segment = width * 0.25
+            start = self._position % max(
+                1, width + segment
+            ) - segment
+
+            left = max(0, start)
+            right = min(width, start + segment)
+
+        else:
+            fraction = min(
+                1.0,
+                max(0.0, self._value / self._maximum)
+            )
+            left = 0
+            right = width * fraction
+
+        if right > left:
+            self.create_rectangle(
+                left + 1, 1,
+                right + 1, height + 1,
+                fill="#1683d8",
+                outline="",
+                tags="progress"
+            )
+
+    def configure(self, cnf=None, **kwargs):
+        if isinstance(cnf, dict):
+            kwargs = {**cnf, **kwargs}
+            cnf = None
+
+        if "mode" in kwargs:
+            self._mode = kwargs.pop("mode")
+
+        if "maximum" in kwargs:
+            self._maximum = max(
+                1.0, float(kwargs.pop("maximum"))
+            )
+
+        if "value" in kwargs:
+            self._value = float(kwargs.pop("value"))
+
+        kwargs.pop("style", None)
+        kwargs.pop("variable", None)
+
+        result = None
+
+        if cnf is not None or kwargs:
+            result = super().configure(cnf, **kwargs)
+
+        self._redraw()
+        return result
+
+    config = configure
+
+    def cget(self, key):
+        if key == "mode":
+            return self._mode
+        if key == "maximum":
+            return self._maximum
+        if key == "value":
+            return self._value
+        return super().cget(key)
+
+    def __setitem__(self, key, value):
+        self.configure(**{key: value})
+
+    def __getitem__(self, key):
+        return self.cget(key)
+
+    def start(self, interval=15):
+        self.stop()
+        self._interval = max(10, int(interval))
+        self._animate()
+
+    def _animate(self):
+        self._position += 5
+        self._redraw()
+        self._job = self.after(
+            self._interval, self._animate
+        )
+
+    def stop(self):
+        if self._job is not None:
+            self.after_cancel(self._job)
+            self._job = None
+
+    def destroy(self):
+        self.stop()
+        super().destroy()
 
 
 class RecoveryApp:
@@ -158,7 +286,6 @@ class RecoveryApp:
             value="Ready"
         )
 
-        self.progress = tk.DoubleVar(value=0)
 
         self.buttons = {}
         self.events = queue.Queue()
@@ -376,9 +503,8 @@ class RecoveryApp:
             textvariable=self.operation
         ).grid(row=0, column=0, sticky="w")
 
-        self.progressbar = ttk.Progressbar(
+        self.progressbar = RecoveryProgressBar(
             console,
-            variable=self.progress,
             maximum=100
         )
 
@@ -1231,6 +1357,76 @@ class RecoveryApp:
             ]
         )
 
+
+    def render_operation_progress(self):
+        """Render the current phase on the GUI thread."""
+
+        tracker = getattr(self, "progress_tracker", None)
+
+        if tracker is None:
+            return
+
+        import time
+
+        elapsed = max(
+            0, int(time.monotonic() - self.operation_started)
+        )
+
+        def duration(seconds):
+            seconds = max(0, int(seconds))
+            hours, remainder = divmod(seconds, 3600)
+            minutes, seconds = divmod(remainder, 60)
+
+            if hours:
+                return f"{hours}h {minutes:02d}m {seconds:02d}s"
+
+            return f"{minutes}m {seconds:02d}s"
+
+        bar = self.progressbar
+        percentage = tracker.percentage
+
+        details = [
+            tracker.phase,
+            f"Elapsed: {duration(elapsed)}"
+        ]
+
+        if percentage is None:
+            if str(bar.cget("mode")) != "indeterminate":
+                bar.stop()
+                bar.configure(mode="indeterminate")
+                bar.start(15)
+
+        else:
+            if str(bar.cget("mode")) != "determinate":
+                bar.stop()
+                bar.configure(mode="determinate", maximum=100)
+
+            bar["value"] = percentage
+
+            details.append(f"{percentage:.2f}%")
+
+            details.append(
+                f"{tracker.completed_bytes / 1073741824:.2f}"
+                f"/{tracker.total_bytes / 1073741824:.2f} GiB"
+            )
+
+        if tracker.completed_chunks:
+            details.append(
+                f"{tracker.completed_chunks}/466 chunks"
+            )
+
+        if tracker.speed is not None:
+            details.append(
+                f"Avg: {tracker.speed / 1048576:.1f} MiB/s"
+            )
+
+        if tracker.eta is not None:
+            details.append(
+                f"Phase ETA: {duration(tracker.eta)}"
+            )
+
+        self.operation.set(" | ".join(details))
+
     def update_operation_timer(self):
         import time
 
@@ -1248,6 +1444,8 @@ class RecoveryApp:
                     f"Running: {self.active_operation} | {duration}"
                 )
 
+        if self.busy:
+            self.render_operation_progress()
         self.root.after(1000, self.update_operation_timer)
 
     def run_command(self, key, argv):
@@ -1259,6 +1457,7 @@ class RecoveryApp:
         self.busy = True
         self.operation_started = time.monotonic()
         self.active_operation = key
+        self.progress_tracker = ProgressTracker(key)
 
         for button in self.buttons.values():
             button.state(["disabled"])
@@ -1422,7 +1621,7 @@ class RecoveryApp:
 
         self.progressbar.stop()
         self.progressbar.configure(mode="determinate")
-        self.progress.set(0)
+        self.progressbar["value"] = 0
 
         self.busy = False
 
@@ -1433,9 +1632,23 @@ class RecoveryApp:
         for name in self.enabled_controls:
             self.buttons[name].state(["!disabled"])
 
+        tracker = getattr(self, "progress_tracker", None)
+
+        if tracker is not None:
+            tracker.finish(result)
+
         if result == 0:
-            self.operation.set("Completed: " + key)
-            self.log("PASS: Command completed successfully")
+            if tracker is None or tracker.successful:
+                self.operation.set("Completed: " + key)
+                self.log("PASS: Command completed successfully")
+            else:
+                self.operation.set(
+                    "Process completed — progress confirmation incomplete"
+                )
+                self.log(
+                    "WARNING: Process exited successfully, "
+                    "but progress confirmation is incomplete"
+                )
         else:
             self.operation.set("Failed: " + key)
             self.log(f"Command exit status: {result}")
@@ -1469,6 +1682,37 @@ class RecoveryApp:
             else:
                 self.serial.set("See console")
 
+        if tracker is not None:
+            self.progressbar.stop()
+            self.progressbar.configure(
+                mode="determinate", maximum=100
+            )
+
+            percentage = tracker.percentage
+
+            if tracker.successful:
+                self.progressbar["value"] = 100
+                self.operation.set(
+                    f"Completed successfully: {key}"
+                )
+
+            elif result == 0:
+                self.progressbar["value"] = (
+                    percentage if percentage is not None else 0
+                )
+                self.operation.set(
+                    "Process completed — "
+                    "progress confirmation incomplete"
+                )
+
+            else:
+                self.progressbar["value"] = (
+                    percentage if percentage is not None else 0
+                )
+                self.operation.set(
+                    f"Failed: {key} (exit code {result})"
+                )
+
     def request_close(self):
         if self.busy:
             messagebox.showwarning(
@@ -1498,6 +1742,9 @@ class RecoveryApp:
         self.console.configure(state="disabled")
 
     def append_terminal_output(self, output):
+        tracker = getattr(self, "progress_tracker", None)
+        if tracker is not None:
+            tracker.feed(output)
         output = re.sub(
             r"\x1b\[[0-?]*[ -/]*[@-~]",
             "",

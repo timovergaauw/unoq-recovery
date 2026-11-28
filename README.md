@@ -430,3 +430,58 @@ This is an independent recovery utility.
 
 It is not an official Arduino or Qualcomm product and
 does not claim endorsement by either company.
+
+## v0.3.1-beta - Live operation progress
+
+### New functionality
+
+- Graphical progress indicators.
+- Live operation phase and elapsed time.
+- Backup and readback verification progress.
+- Completed data volume and chunk counts.
+- Average transfer speed and estimated phase ETA.
+- Native QDL USB transfer progress during restoration.
+- Separate write acknowledgement and verification phases.
+- Consistent success and failure reporting.
+
+### Dependency upgrade
+
+Existing installations must run:
+
+    bash install-dependencies.sh
+    python3 -B unoq_edl.py --check-dependencies
+
+The installer applies the native transfer reporting patch
+to standalone QDL while retaining the separate no-reset
+plugin safety patch.
+
+Previous dependency installations are preserved.
+Verified installations are reused without rebuilding.
+
+### Progress interpretation
+
+Percentages refer to the current operation phase.
+Native write progress measures completed USB transfers,
+not confirmed durable eMMC writes.
+
+Successful restoration still requires final Firehose
+acknowledgement and complete readback verification.
+
+Transfer speeds and remaining times are estimates.
+
+### Validation status
+
+GUI progress, native reporting code and dependency
+installation have been tested offline.
+
+Fresh installation, dependency upgrade and automatic
+reuse have been verified.
+
+The original backup and restore engines remain unchanged
+from v0.3.0-beta.
+
+Native transfer reporting has not yet been validated
+during a physical Arduino restore.
+
+This remains a beta release for Arduino UNO Q
+4 GB RAM / 32 GB eMMC.

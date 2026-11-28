@@ -83,7 +83,7 @@ fingerprint() {
     (
         cd "$BASE"
 
-        sha256sum --             dependencies/SHA256SUMS             dependencies/qdl-source.tar.gz             dependencies/qdl-no-reset.patch             vendor/qdl/build/qdl             plugin-experiments/qdl-no-reset/build-no-reset/nbdkit-qdl-plugin.so
+        sha256sum --             dependencies/SHA256SUMS             dependencies/qdl-source.tar.gz             dependencies/qdl-no-reset.patch dependencies/qdl-transfer-progress.patch             vendor/qdl/build/qdl             plugin-experiments/qdl-no-reset/build-no-reset/nbdkit-qdl-plugin.so
     )
 }
 
@@ -98,6 +98,9 @@ validate_binaries() {
        ! -L "$PLUGIN_BIN" ]] || return 1
 
     "$QDL_BIN" --help >/dev/null 2>&1 || return 1
+
+    LC_ALL=C grep -aFq 'UNOQ_TRANSFER: sectors=' "$QDL_BIN" ||
+        return 1
 
     nbdkit --dump-plugin "$PLUGIN_BIN"         >/dev/null 2>&1 || return 1
 
@@ -115,6 +118,15 @@ if [[ "${1:-}" == "--verify-existing" ]]; then
         fail "Unexpected arguments"
 
     echo "=== Verify existing dependency installation ==="
+
+    (
+        cd "$QDL"
+
+        export GIT_CEILING_DIRECTORIES="$BASE/vendor"
+
+        git apply --reverse --check "$DEP/qdl-transfer-progress.patch"
+    ) || fail "Installed transfer progress patch verification failed"
+
 
     (
         cd "$PLUGIN"
@@ -195,6 +207,23 @@ echo "=== Extract modified plugin source ==="
 
 tar -xzf "$DEP/qdl-source.tar.gz" \
     -C "$WORK/modified"
+
+(
+    cd "$WORK/original/qdl"
+
+    export GIT_CEILING_DIRECTORIES="$WORK/original"
+
+    git apply --check "$DEP/qdl-transfer-progress.patch"
+    git apply --verbose "$DEP/qdl-transfer-progress.patch"
+
+    grep -Fq 'UNOQ_TRANSFER: sectors=' src/firehose.c ||
+        fail "Native transfer reporting missing"
+
+    git apply --reverse --check "$DEP/qdl-transfer-progress.patch" ||
+        fail "Transfer progress patch verification failed"
+
+    echo "PASS: Native transfer reporting patch verified"
+)
 
 (
     cd "$WORK/modified/qdl"

@@ -1,0 +1,29 @@
+--- a/src/firehose.c
++++ b/src/firehose.c
+@@ -846,10 +846,26 @@
+ 
+ 		left -= chunk_size;
+ 		vip_gen_chunk_store(qdl);
+ 
+ 		ux_progress("%s", num_sectors - left, num_sectors, program->label);
++
++		/*
++		 * UNO Q Recovery: report completed USB transfers
++		 * independently of terminal width.
++		 * Final Firehose acknowledgement remains separate.
++		 */
++		if (sector_size == 512 &&
++		    num_sectors == 61071360 &&
++		    (left == 0 ||
++		     (num_sectors - left) / 131072 !=
++		     (num_sectors - left - chunk_size) / 131072)) {
++			printf("UNOQ_TRANSFER: sectors=%llu total=%llu\n",
++			       (unsigned long long)(num_sectors - left),
++			       (unsigned long long)num_sectors);
++			fflush(stdout);
++		}
+ 	}
+ 
+ 	return 0;
+ }
+ 
