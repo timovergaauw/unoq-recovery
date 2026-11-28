@@ -1,0 +1,13 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=UNO Q Recovery
+GenericName=Arduino Backup and Restore
+Comment=Backup and restore Arduino UNO Q 32 GB eMMC
+Exec=/usr/bin/python3 -B "@APP_DIR@/unoq_gui.py"
+Icon=@APP_DIR@/assets/unoq-recovery.svg
+Path=@APP_DIR@
+Terminal=false
+Categories=Utility;System;
+Keywords=Arduino;UNO;Recovery;Backup;Restore;EDL;
+StartupNotify=true

@@ -110,6 +110,40 @@ validate_binaries() {
     [[ "$output" == *"the 'serial' parameter is required"* ]]
 }
 
+if [[ "${1:-}" == "--verify-existing" ]]; then
+    [[ "$#" -eq 1 ]] ||
+        fail "Unexpected arguments"
+
+    echo "=== Verify existing dependency installation ==="
+
+    (
+        cd "$PLUGIN"
+
+        export GIT_CEILING_DIRECTORIES="$BASE/plugin-experiments"
+
+        git apply --reverse --check "$DEP/qdl-no-reset.patch"
+    ) || fail "Installed source patch verification failed"
+
+    validate_binaries ||
+        fail "Existing binary validation failed"
+
+    TEMP_STATE=$(mktemp "$BASE/.dependency-state-XXXXXXXX")
+
+    trap 'rm -f -- "$TEMP_STATE"' EXIT
+
+    fingerprint > "$TEMP_STATE"
+    chmod 600 "$TEMP_STATE"
+
+    mv -- "$TEMP_STATE" "$STATE"
+
+    echo "PASS: Existing dependencies verified and registered"
+    echo "No rebuild required."
+    exit 0
+fi
+
+[[ "$#" -eq 0 ]] ||
+    fail "Unknown installer arguments"
+
 if [[ -f "$STATE" ]]; then
     if current=$(fingerprint) &&
        [[ "$current" == "$(cat -- "$STATE")" ]] &&
@@ -165,8 +199,29 @@ tar -xzf "$DEP/qdl-source.tar.gz" \
 (
     cd "$WORK/modified/qdl"
 
+    export GIT_CEILING_DIRECTORIES="$WORK/modified"
+
     git apply --check "$DEP/qdl-no-reset.patch"
-    git apply "$DEP/qdl-no-reset.patch"
+    git apply --verbose "$DEP/qdl-no-reset.patch"
+
+    PATCHED="src/nbdkit-qdl-plugin.c"
+
+    grep -Fq "the 'serial' parameter is required" "$PATCHED" ||
+        fail "Mandatory serial protection missing after patch"
+
+    grep -Fq 'qdl_open(d, config_serial)' "$PATCHED" ||
+        fail "Serial-specific device selection missing"
+
+    grep -Fq 'config_serial = value;' "$PATCHED" ||
+        fail "Serial configuration missing"
+
+    grep -Fq 'sector_size != 512' "$PATCHED" ||
+        fail "Sector size protection missing"
+
+    git apply --reverse --check "$DEP/qdl-no-reset.patch" ||
+        fail "Complete patch application could not be verified"
+
+    echo "PASS: Complete no-reset safety patch verified"
 )
 
 mkdir -p "$BASE/vendor"

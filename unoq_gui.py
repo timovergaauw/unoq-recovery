@@ -19,7 +19,7 @@ BACKUPS = BASE / "edl-backups"
 
 SUPPORTED_BYTES = 31268536320
 SUPPORTED_MODEL = "Arduino UNO Q — 4 GB RAM / 32 GB eMMC"
-GUI_VERSION = "1.0.0-dev"
+GUI_VERSION = "0.3.0-beta"
 
 IMAGE_PATTERN = re.compile(
     r"uno-q-emmc-edl-[A-Za-z0-9._-]+\.img"
@@ -95,7 +95,7 @@ class RecoveryApp:
         self.root = root
 
         root.title("Arduino UNO Q Recovery")
-        root.geometry("1120x820")
+        root.geometry("1120x800")
         root.minsize(900, 700)
 
         self.style = ttk.Style(root)
@@ -192,6 +192,36 @@ class RecoveryApp:
         self.log(f"Supported model: {SUPPORTED_MODEL}")
         self.log("Graphical development mode.")
         self.log("Device diagnostics available.")
+        self.refresh_serial_status()
+
+    def refresh_serial_status(self):
+        try:
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    str(BASE / "unoq_edl.py"),
+                    "--serial"
+                ],
+                cwd=BASE,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=3,
+                shell=False
+            )
+
+            value = result.stdout.strip()
+
+            if result.returncode == 0 and re.fullmatch(
+                r"[0-9a-fA-F]{8}", value
+            ):
+                self.serial.set(value)
+            else:
+                self.serial.set("Unavailable / not configured")
+
+        except (OSError, subprocess.TimeoutExpired):
+            self.serial.set("Status unavailable")
 
     def add_button(
         self, parent, key, label,
@@ -227,7 +257,7 @@ class RecoveryApp:
         main.pack(fill="both", expand=True)
 
         main.columnconfigure(0, weight=1)
-        main.rowconfigure(3, weight=1)
+        main.rowconfigure(3, weight=1, minsize=220)
 
         # Application header
 
@@ -309,6 +339,22 @@ class RecoveryApp:
         self.build_restore_tab(notebook)
         self.build_help_tab(notebook)
 
+        def resize_notebook(event=None):
+            notebook.update_idletasks()
+            selected = notebook.select()
+            if selected:
+                tab = notebook.nametowidget(selected)
+                notebook.configure(
+                    height=tab.winfo_reqheight()
+                )
+
+        notebook.bind(
+            "<<NotebookTabChanged>>",
+            resize_notebook
+        )
+
+        notebook.after_idle(resize_notebook)
+
         # Shared operation console
 
         console = ttk.LabelFrame(
@@ -344,7 +390,7 @@ class RecoveryApp:
 
         self.console = tk.Text(
             console,
-            height=10,
+            height=6,
             wrap="word",
             background="#18212b",
             foreground="#a7e8b5",
@@ -1409,6 +1455,9 @@ class RecoveryApp:
                 if result == 0
                 else "Detection failed — see console"
             )
+
+        if key == "configure" and result == 0:
+            self.refresh_serial_status()
 
         if key == "serial":
             value = output.strip()

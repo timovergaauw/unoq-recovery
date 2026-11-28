@@ -1,8 +1,9 @@
 # Arduino UNO Q Recovery
 
-## v0.2.0-beta — Local Firmware Acquisition edition
+## v0.3.0-beta — Graphical Recovery edition
 
-Linux recovery utility for Arduino UNO Q.
+Linux graphical and command-line recovery utility for
+Arduino UNO Q with 4 GB RAM and 32 GB eMMC.
 
 This edition preserves the existing raw eMMC backup and
 restore engines while acquiring the required original
@@ -52,6 +53,69 @@ sudo apt install build-essential meson ninja-build \
 Optional development packages:
 help2man libcmocka-dev
 
+## Graphical interface
+
+The Python Tkinter interface provides access to the existing
+recovery engines without replacing their safety mechanisms.
+
+Install the additional desktop packages:
+
+    sudo apt install python3-tk gnome-terminal util-linux xdg-utils
+
+Launch the graphical application as a normal user:
+
+    python3 -B unoq_gui.py
+
+To install the application menu launcher and icon:
+
+    python3 -B install-desktop.py
+
+Open UNO Q Recovery from the desktop application menu.
+
+The launcher is installed for the current user only.
+Run the desktop installer again if the application directory
+is moved.
+
+### Graphical controls
+
+The interface provides five tabs:
+
+- Device and setup: EDL detection, USB monitoring, serial
+  configuration, permission checks and dependency installation.
+- Firmware: official firmware acquisition, local archive
+  selection, cache information and licence information.
+- Backup: backup preflight, raw backup, backup inventory
+  and device verification.
+- Restore: automatic backup image discovery, image selection,
+  SHA-256 validation, dry runs, live preflight, verification
+  and destructive restore.
+- Help and information: existing command-line help.
+
+Backup images are collected from the application's
+edl-backups directory.
+
+Only supported image filenames, exact-size regular image
+files and corresponding SHA-256 manifests are listed.
+
+A listed image is not automatically checksum-verified.
+Use Validate selected image to verify its contents locally.
+
+Restore requires explicit confirmation and retains the
+existing command-line engine's destructive-operation checks.
+
+Interactive operations use a separate terminal.
+The operation console displays captured output, completion
+status and elapsed operation time.
+
+Progress indication is indeterminate and does not represent
+a measured percentage of transferred data.
+
+Console logs can be saved locally. They may contain device
+identifiers, filenames and echoed terminal input.
+Review logs before sharing them.
+
+USB monitoring uses a separate terminal.
+
 ## Build dependencies
 
 Run as a normal user:
@@ -68,8 +132,20 @@ Incomplete, outdated or unverified dependency trees
 are preserved in private .dependency-preserved-*
 directories before rebuilding.
 
+The installer verifies complete application of the
+no-reset safety patch before compilation, including when
+running inside a Git repository.
+
 An installation fingerprint is published only after
 successful compilation and binary validation.
+
+Existing locally built dependencies can be verified
+and registered without recompilation:
+
+    bash install-dependencies.sh --verify-existing
+
+This checks the installed source patch and binary behaviour.
+It does not independently establish binary build provenance.
 
 The installer shares the backup/restore operation lock.
 Do not run external QDL tools during installation.
@@ -167,8 +243,11 @@ External RECOVERY_DIR overrides are not supported.
 
 ## Scope and safety
 
-The existing engines currently target the established
-32 GB eMMC geometry of 31268536320 bytes.
+The application supports only Arduino UNO Q with
+4 GB RAM and 32 GB eMMC.
+
+The supported eMMC user-area geometry is exactly
+31268536320 bytes.
 
 This is a raw eMMC user-area backup, not a complete backup
 of every hardware storage region.
@@ -240,6 +319,32 @@ The following stabilization corrections are included:
 - Installation readiness enforcement before firmware acquisition.
 - Passive USB permission diagnostics.
 
+## Graphical interface validation
+
+The graphical interface has undergone implementation,
+offline safety and integration testing.
+
+Verified functionality includes:
+
+- Desktop application launcher and icon.
+- Passive EDL detection and guided serial configuration.
+- Serial extraction from supported USB product descriptors.
+- Automatic display of the configured device serial.
+- Discovery of an existing full-size backup image.
+- Local image checksum validation logic.
+- Restore command routing and confirmation safeguards.
+- Firmware cache and licence information.
+- Operation locking and duplicate-operation prevention.
+- Live terminal output capture and private log saving.
+- Dependency installation through the graphical interface.
+- Corrected dependency patch application inside Git repositories.
+- Mandatory serial protection in the rebuilt NBD plugin.
+- Existing dependency verification without recompilation.
+- Visual inspection of the setup and restore interfaces.
+
+No additional physical backup or destructive restore was
+performed during graphical interface development.
+
 ## Quick start
 
 After installing the Ubuntu system dependencies:
@@ -272,7 +377,7 @@ Review the restore help and safety warnings before use.
 
 - Only the measured 32 GB eMMC geometry of 31268536320 bytes
   is currently enabled.
-- Actual 16 GB eMMC geometry remains unverified.
+- The 16 GB eMMC model is unsupported.
 - The revised serial-targeted capacity query has passed offline
   validation but has not undergone live hardware validation.
 - The existing backup engine was previously validated against
@@ -280,6 +385,15 @@ Review the restore help and safety warnings before use.
 - Restore logic and safety checks were previously tested.
   A final physical destructive restore has not been performed.
 - USB permission diagnostics have been tested with simulated access.
+  Passive EDL detection and serial configuration have also been
+  exercised with an actual connected device.
+- The graphical interface requires a compatible Linux desktop,
+  Tkinter and GNOME Terminal.
+- The graphical console does not provide a cancellation control
+  for active recovery operations.
+- Captured terminal output may contain terminal control sequences.
+- The configured serial display is not proof of live device identity.
+- SHA-256 manifests verify integrity, not backup authenticity.
 - Optional upstream C unit tests require cmocka.
 - Verified archives and preserved incomplete caches may remain
   after licence refusal.

@@ -115,6 +115,20 @@ def configure():
         SYSFS / candidate["sysfs"] / "serial"
     )
 
+    if not serial:
+        product = read(
+            SYSFS / candidate["sysfs"] / "product"
+        )
+
+        match = re.fullmatch(
+            r"QUSB_BULK_CID:[0-9a-fA-F]+_SN:([0-9a-fA-F]{8})",
+            product or ""
+        )
+
+        if match:
+            serial = match.group(1)
+            print("Serial obtained from USB product descriptor.")
+
     if not serial or not re.fullmatch(
         r"[0-9a-fA-F]{8}", serial
     ):
