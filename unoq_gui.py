@@ -2,8 +2,13 @@
 """Graphical frontend for Arduino UNO Q Recovery."""
 
 import os
+import sys
+import queue
+import threading
+import subprocess
+import shlex
 import tkinter as tk
-from tkinter import ttk
+from tkinter import ttk, messagebox
 from pathlib import Path
 
 BASE = Path(__file__).resolve().parent
@@ -85,14 +90,23 @@ class RecoveryApp:
         self.progress = tk.DoubleVar(value=0)
 
         self.buttons = {}
+        self.events = queue.Queue()
+        self.monitor_process = None
+        self.busy = False
+        self.enabled_controls = set()
+
 
         self.build_interface()
+        self.connect_diagnostics()
+        self.root.protocol("WM_DELETE_WINDOW", self.request_close)
+        self.root.after(100, self.process_events)
+
 
         self.log("Arduino UNO Q Recovery initialized.")
         self.log(f"Application directory: {BASE}")
         self.log(f"Supported model: {SUPPORTED_MODEL}")
         self.log("Graphical development mode.")
-        self.log("Hardware operation controls are disabled.")
+        self.log("Device diagnostics available.")
 
     def add_button(
         self, parent, key, label,
@@ -294,7 +308,7 @@ class RecoveryApp:
         ttk.Button(
             footer,
             text="Exit",
-            command=self.root.destroy
+            command=self.request_close
         ).pack(side="right", padx=4)
 
     def new_tab(self, notebook, title):
@@ -557,6 +571,213 @@ class RecoveryApp:
             tab, "restore_help",
             "Restore command help", 1, 1
         )
+
+    def connect_diagnostics(self):
+        python = [sys.executable, "-B"]
+
+        commands = {
+            "detect": python + ["unoq_edl.py"],
+            "configure": [
+                "gnome-terminal", "--wait",
+                "--working-directory=" + str(BASE),
+                "--"
+            ] + python + ["unoq_edl.py", "--configure"],
+            "serial": python + ["unoq_edl.py", "--serial"],
+            "permissions": python + [
+                "unoq_edl.py", "--usb-permissions"
+            ],
+            "dependencies": python + [
+                "unoq_edl.py", "--check-dependencies"
+            ],
+            "status": ["bash", "unoq_backup.sh", "--status"],
+            "backup_help": ["bash", "unoq_backup.sh", "--help"],
+            "restore_help": ["bash", "unoq_restore.sh", "--help"]
+        }
+
+        for key, argv in commands.items():
+            self.buttons[key].configure(
+                command=lambda k=key, a=argv: self.run_command(k, a)
+            )
+            self.enabled_controls.add(key)
+            self.buttons[key].state(["!disabled"])
+
+        self.buttons["monitor"].configure(
+            command=self.start_monitor
+        )
+        self.enabled_controls.add("monitor")
+        self.buttons["monitor"].state(["!disabled"])
+
+    def start_monitor(self):
+        if self.busy:
+            return
+
+        if (
+            self.monitor_process is not None
+            and self.monitor_process.poll() is None
+        ):
+            self.log("USB monitoring is already running.")
+            return
+
+        argv = [
+            "gnome-terminal", "--wait",
+            "--working-directory=" + str(BASE),
+            "--", sys.executable, "-B",
+            "unoq_edl.py", "--watch"
+        ]
+
+        try:
+            self.monitor_process = subprocess.Popen(
+                argv,
+                cwd=BASE,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                shell=False
+            )
+
+            self.log("USB monitoring opened in a separate terminal.")
+            self.log("Close that terminal to stop monitoring.")
+
+        except OSError as exc:
+            self.log("Monitoring error: " + str(exc))
+
+    def run_command(self, key, argv):
+        if self.busy:
+            return
+
+        self.busy = True
+
+        for button in self.buttons.values():
+            button.state(["disabled"])
+
+        self.operation.set("Running: " + key)
+        self.progressbar.configure(mode="indeterminate")
+        self.progressbar.start(15)
+
+        self.log("")
+        self.log("$ " + shlex.join(argv))
+
+        worker = threading.Thread(
+            target=self.command_worker,
+            args=(key, tuple(argv)),
+            daemon=True
+        )
+
+        try:
+            worker.start()
+        except Exception as exc:
+            self.events.put(("output", str(exc)))
+            self.events.put(("finished", (key, 1, "")))
+
+    def command_worker(self, key, argv):
+        result = 1
+        captured = []
+
+        try:
+            with subprocess.Popen(
+                argv,
+                cwd=BASE,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                bufsize=1,
+                shell=False
+            ) as process:
+
+                for line in process.stdout:
+                    line = line.rstrip("\\r\\n")
+
+                    if key == "serial":
+                        captured.append(line)
+
+                    self.events.put(("output", line))
+
+                result = process.wait()
+
+        except Exception as exc:
+            self.events.put(("output", "ERROR: " + str(exc)))
+
+        finally:
+            self.events.put(
+                ("finished", (key, result, "\\n".join(captured)))
+            )
+
+    def process_events(self):
+        for _ in range(200):
+            try:
+                event, payload = self.events.get_nowait()
+            except queue.Empty:
+                break
+
+            if event == "output":
+                self.log(payload)
+
+            elif event == "finished":
+                key, result, output = payload
+                self.finish_command(key, result, output)
+
+        self.root.after(100, self.process_events)
+
+    def finish_command(self, key, result, output):
+        import re
+
+        self.progressbar.stop()
+        self.progressbar.configure(mode="determinate")
+        self.progress.set(0)
+
+        self.busy = False
+
+        for name in self.enabled_controls:
+            self.buttons[name].state(["!disabled"])
+
+        if result == 0:
+            self.operation.set("Completed: " + key)
+            self.log("PASS: Command completed successfully")
+        else:
+            self.operation.set("Failed: " + key)
+            self.log(f"Command exit status: {result}")
+
+        if key == "detect":
+            self.device_status.set(
+                "Detection completed — see console"
+                if result == 0
+                else "Detection failed — see console"
+            )
+
+        if key == "serial":
+            value = output.strip()
+
+            if result == 0 and re.fullmatch(
+                r"[0-9a-fA-F]{8}", value
+            ):
+                self.serial.set(value)
+            else:
+                self.serial.set("See console")
+
+    def request_close(self):
+        if self.busy:
+            messagebox.showwarning(
+                "Operation running",
+                "Wait for the current operation to finish.",
+                parent=self.root
+            )
+            return
+
+        if (
+            self.monitor_process is not None
+            and self.monitor_process.poll() is None
+        ):
+            messagebox.showwarning(
+                "USB monitoring running",
+                "Close the USB monitoring terminal before exiting.",
+                parent=self.root
+            )
+            return
+
+        self.root.destroy()
 
     def log(self, message):
         self.console.configure(state="normal")
