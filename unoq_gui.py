@@ -13,14 +13,14 @@ from datetime import datetime
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
 from pathlib import Path
-from unoq_progress import ProgressTracker
+from unoq_progress import ProgressTracker, operation_label
 
 BASE = Path(__file__).resolve().parent
 BACKUPS = BASE / "edl-backups"
 
 SUPPORTED_BYTES = 31268536320
 SUPPORTED_MODEL = "Arduino UNO Q — 4 GB RAM / 32 GB eMMC"
-GUI_VERSION = "0.3.1-beta"
+GUI_VERSION = "0.3.2-beta"
 
 IMAGE_PATTERN = re.compile(
     r"uno-q-emmc-edl-[A-Za-z0-9._-]+\.img"
@@ -482,6 +482,15 @@ class RecoveryApp:
 
         notebook.after_idle(resize_notebook)
 
+        def toggle_console():
+            if notebook.winfo_manager():
+                notebook.grid_remove()
+                expand_button.configure(text="Show operation tabs")
+            else:
+                notebook.grid()
+                expand_button.configure(text="Expand console")
+                resize_notebook()
+
         # Shared operation console
 
         console = ttk.LabelFrame(
@@ -561,6 +570,11 @@ class RecoveryApp:
             text="Save log",
             command=self.save_log
         ).pack(side="left", padx=4)
+
+        expand_button = ttk.Button(
+            footer, text="Expand console", command=toggle_console
+        )
+        expand_button.pack(side="left", padx=4)
 
         ttk.Button(
             footer,
@@ -1464,7 +1478,7 @@ class RecoveryApp:
 
         self.image_dropdown.state(["disabled"])
 
-        self.operation.set("Running: " + key)
+        self.operation.set(operation_label(key))
         self.progressbar.configure(mode="indeterminate")
         self.progressbar.start(15)
 
@@ -1580,7 +1594,7 @@ class RecoveryApp:
             ) as process:
 
                 for line in process.stdout:
-                    line = line.rstrip("\\r\\n")
+                    line = line.rstrip("\r\n")
 
                     if key == "serial":
                         captured.append(line)
@@ -1594,7 +1608,7 @@ class RecoveryApp:
 
         finally:
             self.events.put(
-                ("finished", (key, result, "\\n".join(captured)))
+                ("finished", (key, result, "\n".join(captured)))
             )
 
     def process_events(self):
@@ -1608,6 +1622,11 @@ class RecoveryApp:
                 self.append_terminal_output(payload)
 
             elif event == "output":
+                tracker = getattr(self, "progress_tracker", None)
+                if tracker is not None and tracker.operation == "validate_image":
+                    tracker.process_line(payload)
+                    if payload.startswith("UNOQ_HASH: "):
+                        continue
                 self.log(payload)
 
             elif event == "finished":
@@ -1655,7 +1674,8 @@ class RecoveryApp:
 
         if key == "validate_image":
             self.image_checksum.set(
-                "SHA-256 verified" if result == 0
+                "SHA-256 verified" if result == 0 and (tracker is None or tracker.successful)
+                else "Validation not confirmed" if result == 0
                 else "Validation failed"
             )
 
@@ -1682,6 +1702,12 @@ class RecoveryApp:
             else:
                 self.serial.set("See console")
 
+        import time
+        elapsed = max(0, int(time.monotonic() - self.operation_started))
+        hours, remainder = divmod(elapsed, 3600)
+        minutes, seconds = divmod(remainder, 60)
+        elapsed_text = f" | Elapsed: {hours:02d}:{minutes:02d}:{seconds:02d}"
+
         if tracker is not None:
             self.progressbar.stop()
             self.progressbar.configure(
@@ -1693,7 +1719,7 @@ class RecoveryApp:
             if tracker.successful:
                 self.progressbar["value"] = 100
                 self.operation.set(
-                    f"Completed successfully: {key}"
+                    f"Completed successfully: {operation_label(key)}" + elapsed_text
                 )
 
             elif result == 0:
@@ -1702,7 +1728,7 @@ class RecoveryApp:
                 )
                 self.operation.set(
                     "Process completed — "
-                    "progress confirmation incomplete"
+                    "progress confirmation incomplete" + elapsed_text
                 )
 
             else:
@@ -1710,7 +1736,7 @@ class RecoveryApp:
                     percentage if percentage is not None else 0
                 )
                 self.operation.set(
-                    f"Failed: {key} (exit code {result})"
+                    f"Failed: {operation_label(key)} (exit code {result})" + elapsed_text
                 )
 
     def request_close(self):
@@ -1856,9 +1882,25 @@ def validate_local_image(name):
             if before.st_size != SUPPORTED_BYTES:
                 raise ValueError("Incorrect image size")
 
-            digest = hashlib.file_digest(
-                handle, "sha256"
-            ).hexdigest()
+            hasher = hashlib.sha256()
+            processed = 0
+            interval = 64 * 1024 * 1024
+            next_report = interval
+            print(f"UNOQ_HASH: bytes=0 total={before.st_size}", flush=True)
+            while True:
+                block = handle.read(4 * 1024 * 1024)
+                if not block:
+                    break
+                processed += len(block)
+                if processed > before.st_size:
+                    raise ValueError("Image grew during validation")
+                hasher.update(block)
+                if processed >= next_report or processed == before.st_size:
+                    print(f"UNOQ_HASH: bytes={processed} total={before.st_size}", flush=True)
+                    next_report = processed + interval
+            if processed != before.st_size:
+                raise ValueError("Image truncated during validation")
+            digest = hasher.hexdigest()
 
             after = os.fstat(handle.fileno())
 

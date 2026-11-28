@@ -23,6 +23,28 @@ ANSI_PATTERN = re.compile(
 )
 
 
+OPERATION_LABELS = {
+    "validate_image": "Validating backup image",
+    "flash": "Preparing restoration",
+    "backup": "Preparing backup",
+    "verify_device": "Preparing device verification",
+    "verify_only": "Preparing read-only verification",
+    "detect": "Detecting device",
+    "configure": "Configuring device",
+    "serial": "Reading configured serial",
+    "permissions": "Checking USB permissions",
+    "dependencies": "Checking dependencies",
+    "install": "Installing dependencies",
+    "dry_run": "Checking restore plan",
+    "dry_run_no_capacity": "Checking restore plan without capacity probe",
+    "restore_preflight": "Checking restore prerequisites",
+}
+
+
+def operation_label(key):
+    return OPERATION_LABELS.get(key, key.replace("_", " ").capitalize())
+
+
 @dataclass
 class ProgressTracker:
     operation: str
@@ -41,6 +63,10 @@ class ProgressTracker:
     finished: bool = False
     successful: bool = False
     _pending: str = ""
+
+    def __post_init__(self):
+        if self.phase == "Preparing operation":
+            self.phase = operation_label(self.operation)
 
     def set_phase(self, phase, total=0):
         if phase == self.phase:
@@ -109,6 +135,26 @@ class ProgressTracker:
             return
 
         line = ANSI_PATTERN.sub("", line).strip()
+
+        if self.operation == "validate_image":
+            match = re.fullmatch(r"UNOQ_HASH: bytes=([0-9]+) total=([0-9]+)", line)
+            if match:
+                done, total = map(int, match.groups())
+                if total != TOTAL_BYTES or not 0 <= done <= total:
+                    return
+                if not self.total_bytes:
+                    if done != 0:
+                        return
+                    self.total_bytes = total
+                    self.phase_started = time.monotonic()
+                if done > self.completed_bytes:
+                    self.completed_bytes = done
+                    if done == total:
+                        self.phase_completed_at = time.monotonic()
+                        self.phase = "Checking checksum and file identity"
+            elif line == "PASS: Image checksum verified":
+                self.success_marker = True
+            return
 
         if self.operation == "flash":
             if line == "== Final raw-image checksum check ==":
@@ -298,6 +344,13 @@ class ProgressTracker:
                 )
             )
         )
+
+        if self.operation == "validate_image":
+            self.successful = (
+                exit_code == 0 and self.success_marker
+                and self.total_bytes == TOTAL_BYTES
+                and self.completed_bytes == TOTAL_BYTES
+            )
 
         if self.successful:
             self.phase = "Completed successfully"

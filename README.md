@@ -485,3 +485,23 @@ during a physical Arduino restore.
 
 This remains a beta release for Arduino UNO Q
 4 GB RAM / 32 GB eMMC.
+
+## v0.3.2-beta - GUI usability improvements
+
+- Actual byte-based SHA-256 validation progress.
+- Processed data volume, average speed and phase ETA.
+- Descriptive operation names.
+- Final elapsed time retained after completion.
+- Expandable operation console.
+- Improved subprocess output handling.
+
+Local validation of the full 31,268,536,320-byte
+backup image completed successfully in 26 seconds
+on the development computer.
+
+Existing recovery engines and dependencies are unchanged.
+No dependency rebuild is required when upgrading from
+v0.3.1-beta with verified dependencies.
+
+Native restore transfer reporting remains physically
+untested. The release retains its beta designation.
