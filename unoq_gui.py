@@ -1,0 +1,585 @@
+#!/usr/bin/env python3
+"""Graphical frontend for Arduino UNO Q Recovery."""
+
+import os
+import tkinter as tk
+from tkinter import ttk
+from pathlib import Path
+
+BASE = Path(__file__).resolve().parent
+BACKUPS = BASE / "edl-backups"
+
+SUPPORTED_BYTES = 31268536320
+SUPPORTED_MODEL = "Arduino UNO Q — 4 GB RAM / 32 GB eMMC"
+GUI_VERSION = "1.0.0-dev"
+
+
+class RecoveryApp:
+
+    def __init__(self, root):
+        self.root = root
+
+        root.title("Arduino UNO Q Recovery")
+        root.geometry("1120x820")
+        root.minsize(900, 700)
+
+        self.style = ttk.Style(root)
+        self.style.theme_use("clam")
+
+        self.style.configure(
+            "Heading.TLabel",
+            font=("Sans", 19, "bold")
+        )
+
+        self.style.configure(
+            "Subtitle.TLabel",
+            font=("Sans", 10)
+        )
+
+        self.style.configure(
+            "TLabelframe.Label",
+            font=("Sans", 11, "bold")
+        )
+
+        self.style.configure(
+            "TButton",
+            padding=(10, 7)
+        )
+
+        self.style.configure(
+            "Danger.TButton",
+            foreground="#ffffff",
+            background="#a52c2c"
+        )
+
+        self.style.map(
+            "Danger.TButton",
+            background=[
+                ("disabled", "#888888"),
+                ("active", "#c0392b")
+            ]
+        )
+
+        self.device_status = tk.StringVar(
+            value="Not checked"
+        )
+
+        self.serial = tk.StringVar(
+            value="Not configured"
+        )
+
+        self.image = tk.StringVar()
+
+        self.image_size = tk.StringVar(
+            value="No image selected"
+        )
+
+        self.image_checksum = tk.StringVar(
+            value="Not checked"
+        )
+
+        self.operation = tk.StringVar(
+            value="Ready"
+        )
+
+        self.progress = tk.DoubleVar(value=0)
+
+        self.buttons = {}
+
+        self.build_interface()
+
+        self.log("Arduino UNO Q Recovery initialized.")
+        self.log(f"Application directory: {BASE}")
+        self.log(f"Supported model: {SUPPORTED_MODEL}")
+        self.log("Graphical development mode.")
+        self.log("Hardware operation controls are disabled.")
+
+    def add_button(
+        self, parent, key, label,
+        row, column, command=None,
+        span=1, style="TButton"
+    ):
+        button = ttk.Button(
+            parent,
+            text=label,
+            command=command,
+            style=style
+        )
+
+        button.grid(
+            row=row,
+            column=column,
+            columnspan=span,
+            sticky="ew",
+            padx=5,
+            pady=4
+        )
+
+        if command is None:
+            button.state(["disabled"])
+
+        self.buttons[key] = button
+
+        return button
+
+    def build_interface(self):
+        main = ttk.Frame(self.root, padding=14)
+
+        main.pack(fill="both", expand=True)
+
+        main.columnconfigure(0, weight=1)
+        main.rowconfigure(3, weight=1)
+
+        # Application header
+
+        header = ttk.Frame(main)
+        header.grid(row=0, column=0, sticky="ew")
+
+        ttk.Label(
+            header,
+            text="Arduino UNO Q Recovery",
+            style="Heading.TLabel"
+        ).pack(anchor="w")
+
+        ttk.Label(
+            header,
+            text=SUPPORTED_MODEL,
+            style="Subtitle.TLabel"
+        ).pack(anchor="w")
+
+        ttk.Label(
+            header,
+            text=f"Version {GUI_VERSION}"
+        ).pack(anchor="w", pady=(0, 8))
+
+        # Device summary
+
+        summary = ttk.LabelFrame(
+            main,
+            text="Device status",
+            padding=10
+        )
+
+        summary.grid(
+            row=1, column=0,
+            sticky="ew", pady=5
+        )
+
+        summary.columnconfigure(1, weight=1)
+        summary.columnconfigure(3, weight=1)
+
+        ttk.Label(
+            summary, text="Connection:"
+        ).grid(row=0, column=0, sticky="w")
+
+        ttk.Label(
+            summary,
+            textvariable=self.device_status
+        ).grid(row=0, column=1, sticky="w", padx=8)
+
+        ttk.Label(
+            summary, text="Serial:"
+        ).grid(row=0, column=2, sticky="w")
+
+        ttk.Label(
+            summary,
+            textvariable=self.serial
+        ).grid(row=0, column=3, sticky="w", padx=8)
+
+        ttk.Label(
+            summary, text="Supported capacity:"
+        ).grid(row=1, column=0, sticky="w")
+
+        ttk.Label(
+            summary,
+            text=f"{SUPPORTED_BYTES:,} bytes"
+        ).grid(row=1, column=1, sticky="w", padx=8)
+
+        # Operation tabs
+
+        notebook = ttk.Notebook(main)
+
+        notebook.grid(
+            row=2, column=0,
+            sticky="ew", pady=8
+        )
+
+        self.build_setup_tab(notebook)
+        self.build_firmware_tab(notebook)
+        self.build_backup_tab(notebook)
+        self.build_restore_tab(notebook)
+        self.build_help_tab(notebook)
+
+        # Shared operation console
+
+        console = ttk.LabelFrame(
+            main,
+            text="Operation console",
+            padding=10
+        )
+
+        console.grid(
+            row=3, column=0,
+            sticky="nsew", pady=5
+        )
+
+        console.columnconfigure(0, weight=1)
+        console.rowconfigure(2, weight=1)
+
+        ttk.Label(
+            console,
+            textvariable=self.operation
+        ).grid(row=0, column=0, sticky="w")
+
+        self.progressbar = ttk.Progressbar(
+            console,
+            variable=self.progress,
+            maximum=100
+        )
+
+        self.progressbar.grid(
+            row=1, column=0,
+            columnspan=2,
+            sticky="ew", pady=6
+        )
+
+        self.console = tk.Text(
+            console,
+            height=10,
+            wrap="word",
+            background="#18212b",
+            foreground="#a7e8b5",
+            insertbackground="#ffffff",
+            font=("Monospace", 10),
+            state="disabled"
+        )
+
+        self.console.grid(
+            row=2, column=0, sticky="nsew"
+        )
+
+        scrollbar = ttk.Scrollbar(
+            console,
+            command=self.console.yview
+        )
+
+        scrollbar.grid(
+            row=2, column=1, sticky="ns"
+        )
+
+        self.console.configure(
+            yscrollcommand=scrollbar.set
+        )
+
+        # Footer
+
+        footer = ttk.Frame(main)
+        footer.grid(
+            row=4, column=0,
+            sticky="ew", pady=(8, 0)
+        )
+
+        ttk.Button(
+            footer,
+            text="Clear log",
+            command=self.clear_log
+        ).pack(side="left", padx=4)
+
+        ttk.Button(
+            footer,
+            text="Save log",
+            state="disabled"
+        ).pack(side="left", padx=4)
+
+        ttk.Button(
+            footer,
+            text="Exit",
+            command=self.root.destroy
+        ).pack(side="right", padx=4)
+
+    def new_tab(self, notebook, title):
+        tab = ttk.Frame(notebook, padding=12)
+
+        notebook.add(tab, text=title)
+
+        tab.columnconfigure(0, weight=1)
+        tab.columnconfigure(1, weight=1)
+
+        return tab
+
+    def build_setup_tab(self, notebook):
+        tab = self.new_tab(notebook, "Device and setup")
+
+        self.add_button(
+            tab, "detect",
+            "Detect Arduino UNO Q", 0, 0
+        )
+
+        self.add_button(
+            tab, "monitor",
+            "Monitor USB connection", 0, 1
+        )
+
+        self.add_button(
+            tab, "configure",
+            "Configure device serial", 1, 0
+        )
+
+        self.add_button(
+            tab, "serial",
+            "Read configured serial", 1, 1
+        )
+
+        self.add_button(
+            tab, "permissions",
+            "Check USB permissions", 2, 0
+        )
+
+        self.add_button(
+            tab, "dependencies",
+            "Check dependencies", 2, 1
+        )
+
+        self.add_button(
+            tab, "install",
+            "Install dependencies", 3, 0
+        )
+
+        self.add_button(
+            tab, "status",
+            "Check system status", 3, 1
+        )
+
+    def build_firmware_tab(self, notebook):
+        tab = self.new_tab(notebook, "Firmware")
+
+        ttk.Label(
+            tab,
+            text="Official firmware version: 20261109-806"
+        ).grid(
+            row=0, column=0,
+            columnspan=2, sticky="w", pady=8
+        )
+
+        self.add_button(
+            tab, "download",
+            "Acquire official firmware", 1, 0
+        )
+
+        self.add_button(
+            tab, "archive",
+            "Select local firmware archive", 1, 1
+        )
+
+        self.add_button(
+            tab, "cache",
+            "Check firmware cache", 2, 0
+        )
+
+        self.add_button(
+            tab, "licence",
+            "View firmware licence", 2, 1
+        )
+
+        ttk.Label(
+            tab,
+            text=(
+                "Original firmware is acquired locally. "
+                "Licence acceptance remains mandatory."
+            ),
+            wraplength=750
+        ).grid(
+            row=3, column=0,
+            columnspan=2, sticky="w", pady=12
+        )
+
+    def build_backup_tab(self, notebook):
+        tab = self.new_tab(notebook, "Backup")
+
+        self.add_button(
+            tab, "backup_preflight",
+            "Backup preflight", 0, 0
+        )
+
+        self.add_button(
+            tab, "backup",
+            "Create full eMMC backup", 0, 1
+        )
+
+        self.add_button(
+            tab, "backup_inventory",
+            "Validate local backups", 1, 0
+        )
+
+        self.add_button(
+            tab, "verify_device",
+            "Verify device against selected image", 1, 1
+        )
+
+        ttk.Label(
+            tab,
+            text=f"Backup directory: {BACKUPS}",
+            wraplength=800
+        ).grid(
+            row=2, column=0,
+            columnspan=2, sticky="w", pady=12
+        )
+
+        ttk.Label(
+            tab,
+            text="Backup operations do not write to eMMC."
+        ).grid(
+            row=3, column=0,
+            columnspan=2, sticky="w"
+        )
+
+    def build_restore_tab(self, notebook):
+        tab = self.new_tab(notebook, "Restore")
+
+        ttk.Label(
+            tab,
+            text="Select backup image:"
+        ).grid(
+            row=0, column=0,
+            columnspan=2, sticky="w"
+        )
+
+        self.image_dropdown = ttk.Combobox(
+            tab,
+            textvariable=self.image,
+            values=(),
+            state="readonly"
+        )
+
+        self.image_dropdown.grid(
+            row=1, column=0,
+            columnspan=2,
+            sticky="ew", pady=5
+        )
+
+        ttk.Label(
+            tab,
+            textvariable=self.image_size
+        ).grid(row=2, column=0, sticky="w")
+
+        ttk.Label(
+            tab,
+            textvariable=self.image_checksum
+        ).grid(row=2, column=1, sticky="w")
+
+        self.add_button(
+            tab, "refresh_images",
+            "Refresh image list", 3, 0
+        )
+
+        self.add_button(
+            tab, "validate_image",
+            "Validate selected image", 3, 1
+        )
+
+        self.add_button(
+            tab, "dry_run",
+            "Restore dry run", 4, 0
+        )
+
+        self.add_button(
+            tab, "dry_run_no_capacity",
+            "Dry run without capacity", 4, 1
+        )
+
+        self.add_button(
+            tab, "restore_preflight",
+            "Live restore preflight", 5, 0
+        )
+
+        self.add_button(
+            tab, "verify_only",
+            "Verify only", 5, 1
+        )
+
+        self.add_button(
+            tab, "restore_inventory",
+            "Validate restore inventory", 6, 0
+        )
+
+        self.add_button(
+            tab, "open_backups",
+            "Open backup directory", 6, 1
+        )
+
+        self.add_button(
+            tab, "flash",
+            "RESTORE SELECTED IMAGE",
+            7, 0, span=2,
+            style="Danger.TButton"
+        )
+
+        ttk.Label(
+            tab,
+            text="WARNING: Restore overwrites the eMMC user area.",
+            foreground="#a52c2c"
+        ).grid(
+            row=8, column=0,
+            columnspan=2, sticky="w", pady=5
+        )
+
+    def build_help_tab(self, notebook):
+        tab = self.new_tab(notebook, "Help and information")
+
+        information = (
+            "Arduino UNO Q Recovery\n\n"
+            "Supported hardware:\n"
+            "Arduino UNO Q 4 GB RAM / 32 GB eMMC\n\n"
+            "The 2 GB / 16 GB version is unsupported.\n\n"
+            "This graphical interface uses the existing "
+            "backup and restore engines.\n\n"
+            "Restore operations are destructive and retain "
+            "the existing mandatory safety checks.\n\n"
+            "Independent project — MIT licence."
+        )
+
+        ttk.Label(
+            tab,
+            text=information,
+            justify="left",
+            wraplength=800
+        ).grid(
+            row=0, column=0,
+            columnspan=2, sticky="w"
+        )
+
+        self.add_button(
+            tab, "backup_help",
+            "Backup command help", 1, 0
+        )
+
+        self.add_button(
+            tab, "restore_help",
+            "Restore command help", 1, 1
+        )
+
+    def log(self, message):
+        self.console.configure(state="normal")
+        self.console.insert("end", str(message) + "\n")
+        self.console.see("end")
+        self.console.configure(state="disabled")
+
+    def clear_log(self):
+        self.console.configure(state="normal")
+        self.console.delete("1.0", "end")
+        self.console.configure(state="disabled")
+
+
+def main():
+    if os.getuid() == 0:
+        raise SystemExit(
+            "Do not run Arduino UNO Q Recovery as root."
+        )
+
+    root = tk.Tk()
+    RecoveryApp(root)
+    root.mainloop()
+
+
+if __name__ == "__main__":
+    main()
