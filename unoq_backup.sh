@@ -153,6 +153,16 @@ for cmd in bash date mkdir mktemp stat sha256sum awk wc df flock tee rm dd mv sy
   command -v "$cmd" >/dev/null 2>&1 || fail "Missing command: $cmd"
 done
 [[ -x "$QDL" ]] || fail "QDL not executable: $QDL"
+# Shared exclusive backup/restore operation lock.
+LOCK_FILE="$BASE/.uno-q-edl-exclusive.lock"
+[[ ! -L "$LOCK_FILE" ]] || fail "Refusing symlinked operation lock"
+if [[ -e "$LOCK_FILE" ]]; then
+  [[ -f "$LOCK_FILE" && -O "$LOCK_FILE" ]] ||
+    fail "Invalid operation lock file"
+fi
+exec 9>>"$LOCK_FILE" || fail "Could not open operation lock"
+flock -n 9 || fail "Another UNO Q backup or restore operation is running"
+
 PROGRAMMER="$(python3 -B "$BASE/unoq_acquire.py")" ||
   fail 'Local firmware acquisition failed'
 [[ -f "$PROGRAMMER" && -r "$PROGRAMMER" && ! -L "$PROGRAMMER" ]] ||
@@ -160,8 +170,6 @@ PROGRAMMER="$(python3 -B "$BASE/unoq_acquire.py")" ||
 [[ -d "$BASE" ]] || fail "Recovery directory missing: $BASE"
 mkdir -p -- "$DEST"
 [[ -d "$DEST" && -w "$DEST" ]] || fail "Destination not writable: $DEST"
-exec 9>"$BASE/.uno-q-edl-exclusive.lock"
-flock -n 9 || fail 'Another instance of this backup tool is running'
 # This lock is NOT shared with old restore scripts; do not run any other
 # QDL, nbdkit, or restore commands while this tool is running.
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)-$$"

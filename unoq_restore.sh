@@ -140,14 +140,22 @@ done
 [[ $(stat -c %s -- "$IMAGE") == "$EXPECTED_BYTES" ]] || fail 'Image size mismatch'
 [[ ! -L "$IMAGE" && ! -L "$CHECKSUM" ]] || fail 'Refusing symlinked raw image or checksum'
 
+# Shared exclusive backup/restore operation lock.
+LOCK_FILE="$RECOVERY_DIR/.uno-q-edl-exclusive.lock"
+[[ ! -L "$LOCK_FILE" ]] || fail "Refusing symlinked operation lock"
+if [[ -e "$LOCK_FILE" ]]; then
+  [[ -f "$LOCK_FILE" && -O "$LOCK_FILE" ]] ||
+    fail "Invalid operation lock file"
+fi
+exec 9>>"$LOCK_FILE" || fail "Could not open operation lock"
+flock -n 9 || fail "Another UNO Q backup or restore operation is running"
+
 PROGRAMMER="$(python3 -B "$RECOVERY_DIR/unoq_acquire.py")" ||
   fail 'Local firmware acquisition failed'
 [[ -f "$PROGRAMMER" && -r "$PROGRAMMER" && ! -L "$PROGRAMMER" ]] ||
   fail "Invalid locally acquired programmer: $PROGRAMMER"
 
 mkdir -p -- "$RECOVERY_DIR"
-exec 9>"$RECOVERY_DIR/.uno-q-restore-v2.lock"
-flock -n 9 || fail 'Another v2/v3 restore is running'
 LOG_DIR="$RECOVERY_DIR/restore-logs"
 mkdir -p -- "$LOG_DIR"
 LOG_FILE="$LOG_DIR/uno-q-raw-v1.4-$(date -u +%Y%m%dT%H%M%SZ)-$$.log"
