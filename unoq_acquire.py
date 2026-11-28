@@ -182,12 +182,18 @@ def acquire(archive=None):
 
         directory = CACHE / VERSION
 
+        from unoq_extract import recover_incomplete_cache
+
+        recover_incomplete_cache(directory)
+
         if directory.exists() or directory.is_symlink():
             print("Checking existing local firmware")
             check_cache(directory)
         else:
             if archive is None:
                 archive = download()
+            else:
+                archive = pathlib.Path(archive).expanduser()
 
             directory = extract(archive)
 

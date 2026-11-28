@@ -58,6 +58,14 @@ def verify(path):
 def download():
     CACHE.mkdir(parents=True, exist_ok=True, mode=0o700)
 
+    if CACHE.is_symlink() or not CACHE.is_dir():
+        raise RuntimeError("Invalid archive cache directory")
+
+    st = CACHE.stat()
+
+    if st.st_uid != os.getuid() or st.st_mode & 0o077:
+        raise RuntimeError("Unsafe archive cache directory")
+
     target = CACHE / FILENAME
 
     if target.exists() or target.is_symlink():
@@ -111,7 +119,16 @@ def download():
         print()
         verify(temporary)
 
-        os.link(temporary, target)
+        try:
+            os.link(temporary, target)
+        except FileExistsError:
+            return verify(target)
+
+        fd = os.open(CACHE, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
 
         return target
 

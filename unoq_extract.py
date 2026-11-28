@@ -75,6 +75,52 @@ def check_cache(directory):
             raise RuntimeError(f"Non-private file: {name}")
 
 
+
+def recover_incomplete_cache(directory):
+    if not directory.exists() and not directory.is_symlink():
+        return False
+
+    if directory.is_symlink() or not directory.is_dir():
+        raise RuntimeError("Invalid firmware cache directory")
+
+    st = directory.stat()
+
+    if st.st_uid != os.getuid() or st.st_mode & 0o077:
+        raise RuntimeError("Unsafe firmware cache directory")
+
+    names = {p.name for p in directory.iterdir()}
+
+    if not names.issubset(COMPONENTS):
+        raise RuntimeError("Unexpected cache contents")
+
+    if names == set(COMPONENTS):
+        check_cache(directory)
+        return False
+
+    for name in names:
+        path = directory / name
+        check_component(path, name)
+
+        st = path.stat()
+
+        if st.st_uid != os.getuid() or st.st_mode & 0o077:
+            raise RuntimeError(f"Unsafe cached component: {name}")
+
+    quarantine = pathlib.Path(
+        tempfile.mkdtemp(
+            prefix=".incomplete-cache-",
+            dir=directory.parent,
+        )
+    )
+
+    # Preserve incomplete material instead of deleting it.
+    directory.rename(quarantine / directory.name)
+
+    print(f"Preserved incomplete cache: {quarantine}")
+
+    return True
+
+
 def extract(archive):
     archive = verify(archive)
 
@@ -124,17 +170,27 @@ def extract(archive):
 
         check_cache(staging)
 
-        # Refuse to replace an existing cache directory.
-        target.mkdir(mode=0o700, exist_ok=False)
+        # Publish only after every component is verified.
+        # Staging and target reside on the same filesystem.
+        if target.exists() or target.is_symlink():
+            check_cache(target)
+            return target
 
-        for name in COMPONENTS:
-            os.link(staging / name, target / name)
+        staging.rename(target)
+
+        # Persist the directory publication.
+        fd = os.open(CACHE, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
 
         check_cache(target)
         return target
 
     finally:
-        shutil.rmtree(staging)
+        if staging.exists():
+            shutil.rmtree(staging)
 
 
 def main():
