@@ -20,6 +20,21 @@ programmer, licence and manifest locally.
 The original licence is presented for user acceptance.
 Acceptance is recorded locally and is not automatic.
 
+Type ACCEPT to authorize use of the locally extracted
+programmer, or DECLINE to explicitly refuse acceptance.
+
+Explicit refusal removes the active extracted firmware
+cache while retaining the verified official archive.
+Previously preserved incomplete caches and user-supplied
+archives are not automatically deleted.
+
+Missing terminal access, invalid responses and invalid
+acceptance records prevent programmer authorization.
+They do not automatically delete cached materials.
+
+All retained original materials remain subject to their
+applicable original licence terms.
+
 Firmware version: 20261109-806
 
 Local firmware storage:
@@ -143,7 +158,7 @@ Known limitations:
 - Fixed supported eMMC geometry of 31268536320 bytes.
 - Existing restore filename and operation-locking limitations.
 - Interrupted cache publication and installation recovery.
-- Downloaded materials may remain if licence acceptance is declined.
+- Verified archives and preserved incomplete caches may remain after licence refusal.
 - Manual device configuration and USB permission setup.
 - No automatic support for other Qualcomm devices.
 

@@ -9,6 +9,7 @@ import json
 import os
 import pathlib
 import stat
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -40,6 +41,10 @@ EXPECTED = {
     "official_source": URL,
     "accepted": True,
 }
+
+
+class LicenceDeclined(RuntimeError):
+    """The user explicitly declined licence acceptance."""
 
 
 def private_directory(path):
@@ -80,7 +85,9 @@ def acceptance(directory):
         if all(
             data.get(key) == value
             for key, value in EXPECTED.items()
-        ) and data.get("accepted_utc"):
+        ) and data.get("accepted") is True and isinstance(
+            data.get("accepted_utc"), str
+        ) and data["accepted_utc"].strip():
             print("PASS: Existing licence acceptance")
             return
 
@@ -101,14 +108,17 @@ def acceptance(directory):
     print("Firmware version:", VERSION)
     print("Source:", URL)
     print("Licence SHA-256:", LICENCE_SHA256)
-    print("Original firmware remains on this PC.")
+    print("Original firmware is not distributed with this tool.")
+    print("If you decline, the active extracted cache is removed.")
+    print("The verified archive is retained to avoid another download.")
+    print("Previously preserved incomplete caches are not removed.")
     print("Accept only if you agree to the original terms.")
 
     try:
         with open("/dev/tty", "r") as terminal_in, \
              open("/dev/tty", "w") as terminal_out:
             terminal_out.write(
-                "\nType ACCEPT to accept the licence: "
+                "\nType ACCEPT to accept or DECLINE to refuse: "
             )
             terminal_out.flush()
             answer = terminal_in.readline().strip()
@@ -117,8 +127,13 @@ def acceptance(directory):
             "Interactive licence acceptance required"
         ) from exc
 
+    if answer == "DECLINE":
+        raise LicenceDeclined("Licence explicitly declined")
+
     if answer != "ACCEPT":
-        raise RuntimeError("Licence not accepted")
+        raise RuntimeError(
+            "Licence not accepted; no programmer authorized"
+        )
 
     data = dict(EXPECTED)
 
@@ -147,6 +162,12 @@ def acceptance(directory):
             os.fsync(output.fileno())
 
         os.link(temporary, record)
+
+        fd = os.open(RECORDS, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
 
     finally:
         if temporary is not None:
@@ -197,7 +218,26 @@ def acquire(archive=None):
 
             directory = extract(archive)
 
-        acceptance(directory)
+        try:
+            acceptance(directory)
+        except LicenceDeclined:
+            if directory != CACHE / VERSION:
+                raise RuntimeError(
+                    "Unexpected firmware cache location"
+                )
+
+            check_cache(directory)
+            shutil.rmtree(directory)
+
+            fd = os.open(CACHE, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+
+            print("Active extracted firmware cache removed.")
+            print("Verified archive retained.")
+            raise
 
         check_cache(directory)
 
