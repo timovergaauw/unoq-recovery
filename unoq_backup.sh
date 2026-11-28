@@ -4,21 +4,7 @@
 set -Eeuo pipefail
 umask 077
 
-# Load the selected UNO Q serial from the toolkit configuration.
-BASE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
-CONFIG="$BASE/unoq-device.conf"
-
-[[ -f "$CONFIG" && -r "$CONFIG" && ! -L "$CONFIG" ]] || {
-  printf 'ERROR: Missing or invalid device configuration: %s\n' "$CONFIG" >&2
-  exit 1
-}
-
-SERIAL=$(sed -nE "s/^SERIAL='([[:xdigit:]]+)'$/\\1/p" "$CONFIG")
-
-[[ "$SERIAL" =~ ^[[:xdigit:]]{8}$ ]] || {
-  printf 'ERROR: Invalid UNO Q serial in %s\n' "$CONFIG" >&2
-  exit 1
-}
+SERIAL=""
 EXPECTED_BYTES=0
 SECTOR_SIZE=512
 CHUNK_SECTORS=131072
@@ -78,7 +64,7 @@ Arduino UNO Q — Backup Only
   ./unoq_backup.sh --backup
   ./unoq_backup.sh --verify-device --image /absolute/path/backup.img
 
---status         Offline QDL/programmer/dependency checks
+--status         Offline configuration and dependency checks
 --list-backups   Verify local image sizes and SHA-256 checksums
 --preflight      Device identity and 1 KiB eMMC read
 --backup         Full eMMC user-area backup
@@ -90,7 +76,7 @@ HELP
 
 case "$MODE" in
   --help|-h)
-    [[ $# -eq 1 ]] || fail 'Exactly one option required'
+    [[ $# -le 1 ]] || fail 'Exactly one option required'
     usage; exit 0 ;;
   --status|--list-backups|--preflight|--backup)
     [[ $# -eq 1 ]] || fail 'Exactly one option required' ;;
@@ -146,7 +132,14 @@ fi
 if [[ "$MODE" == '--status' ]]; then
   printf 'UNO Q backup-only offline status\n'
   failed=0
-  file_check 'QDL' "$QDL" executable || failed=1
+  python3 -B "$BASE/unoq_edl.py" --check-dependencies ||
+    failed=1
+
+  if python3 -B "$BASE/unoq_edl.py" --serial >/dev/null; then
+    printf 'PASS: Device configuration\n'
+  else
+    failed=1
+  fi
   file_check 'Acquisition module' "$BASE/unoq_acquire.py" || failed=1
   printf 'Firmware is acquired and verified when required.\n'
   for cmd in bash sha256sum flock cmp df; do
@@ -173,6 +166,18 @@ if [[ -e "$LOCK_FILE" ]]; then
 fi
 exec 9>>"$LOCK_FILE" || fail "Could not open operation lock"
 flock -n 9 || fail "Another UNO Q backup or restore operation is running"
+
+[[ "$EUID" -ne 0 ]] ||
+  fail 'Run as normal user, not root'
+
+SERIAL="$(python3 -B "$BASE/unoq_edl.py" --serial)" ||
+  fail 'Device configuration required'
+
+python3 -B "$BASE/unoq_edl.py" --check-dependencies ||
+  fail 'Dependency installation not ready'
+
+python3 -B "$BASE/unoq_edl.py" --usb-permissions ||
+  fail 'USB permission check failed'
 
 PROGRAMMER="$(python3 -B "$BASE/unoq_acquire.py")" ||
   fail 'Local firmware acquisition failed'

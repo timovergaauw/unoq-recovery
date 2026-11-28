@@ -3,21 +3,7 @@
 set -Eeuo pipefail
 umask 077
 
-# Read the selected UNO Q serial from the toolkit configuration.
-SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
-CONFIG="$SCRIPT_DIR/unoq-device.conf"
-
-[[ -f "$CONFIG" && -r "$CONFIG" && ! -L "$CONFIG" ]] || {
-  printf 'ERROR: Missing or invalid device configuration: %s\n' "$CONFIG" >&2
-  exit 1
-}
-
-SERIAL=$(sed -nE "s/^SERIAL='([[:xdigit:]]+)'$/\\1/p" "$CONFIG")
-
-[[ "$SERIAL" =~ ^[[:xdigit:]]{8}$ ]] || {
-  printf 'ERROR: Invalid UNO Q serial in %s\n' "$CONFIG" >&2
-  exit 1
-}
+SERIAL=""
 EXPECTED_BYTES=0
 SECTOR_SIZE=512
 TOTAL_SECTORS=0
@@ -35,9 +21,33 @@ supported_geometry() {
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 RECOVERY_DIR="${RECOVERY_DIR:-$SCRIPT_DIR}"
 RECOVERY_DIR="$(cd -- "$RECOVERY_DIR" && pwd -P)"
+
+[[ "$RECOVERY_DIR" == "$SCRIPT_DIR" ]] || {
+  printf 'ERROR: External recovery directory override is not supported.\n' >&2
+  exit 1
+}
 BACKUP_DIR="$RECOVERY_DIR/edl-backups"
 IMAGE_NAME=""
 MODE="${1:---dry-run}"
+
+if [[ "$MODE" == "--help" || "$MODE" == "-h" ]]; then
+  cat <<'HELP'
+Arduino UNO Q raw eMMC restore
+
+  --help
+  --list-backups
+  --dry-run --image BACKUP_FILENAME
+  --dry-run-no-capacity --image BACKUP_FILENAME
+  --preflight-live --image BACKUP_FILENAME
+  --verify-only --image BACKUP_FILENAME
+  --flash --image BACKUP_FILENAME
+
+WARNING: --flash overwrites the eMMC user area.
+All hardware operations require a verified installation
+and explicit device configuration.
+HELP
+  exit 0
+fi
 
 if [[ "$MODE" == "--list-backups" ]]; then
   printf 'Available backups in %s:\n' "$BACKUP_DIR"
@@ -60,7 +70,7 @@ if [[ -z "$IMAGE_NAME" ]]; then
 fi
 
 # Accept filenames only, never external paths or traversal.
-if [[ ! "$IMAGE_NAME" =~ ^uno-q-emmc-edl-[A-Za-z0-9._-]+\\.img$ ]]; then
+if [[ ! "$IMAGE_NAME" =~ ^uno-q-emmc-edl-[A-Za-z0-9._-]+\.img$ ]]; then
   printf 'ERROR: Invalid backup filename: %s\n' "$IMAGE_NAME" >&2
   exit 2
 fi
@@ -163,6 +173,18 @@ if [[ -e "$LOCK_FILE" ]]; then
 fi
 exec 9>>"$LOCK_FILE" || fail "Could not open operation lock"
 flock -n 9 || fail "Another UNO Q backup or restore operation is running"
+
+[[ "$EUID" -ne 0 ]] ||
+  fail 'Run as normal user, not root'
+
+SERIAL="$(python3 -B "$RECOVERY_DIR/unoq_edl.py" --serial)" ||
+  fail 'Device configuration required'
+
+python3 -B "$RECOVERY_DIR/unoq_edl.py" --check-dependencies ||
+  fail 'Dependency installation not ready'
+
+python3 -B "$RECOVERY_DIR/unoq_edl.py" --usb-permissions ||
+  fail 'USB permission check failed'
 
 PROGRAMMER="$(python3 -B "$RECOVERY_DIR/unoq_acquire.py")" ||
   fail 'Local firmware acquisition failed'

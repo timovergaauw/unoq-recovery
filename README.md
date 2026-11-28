@@ -98,11 +98,72 @@ An existing valid cache takes precedence.
 ## Device configuration
 
 Device-specific configuration is not distributed.
-Configure the original UNO Q device serial locally before
-using the backup or restore engines.
 
-USB access permissions must be configured appropriately.
-Do not run firmware acquisition as root.
+Connect exactly one known Arduino UNO Q in EDL mode.
+
+Inspect the detected USB candidates:
+
+    python3 -B unoq_edl.py
+
+Create the private device configuration:
+
+    python3 -B unoq_edl.py --configure
+
+Confirm the displayed serial only if the connected device
+is your original Arduino UNO Q.
+
+The generic Qualcomm EDL USB identifier does not authenticate
+the board model.
+
+An existing valid configuration is preserved.
+The configuration must be owned by the current user and
+must not grant group or other users access.
+
+Check the configured serial:
+
+    python3 -B unoq_edl.py --serial
+
+Check installation readiness:
+
+    python3 -B unoq_edl.py --check-dependencies
+    bash unoq_backup.sh --status
+
+These checks do not download firmware or communicate
+with the Arduino.
+
+Backup and restore hardware operations require a verified
+dependency installation. Run install-dependencies.sh if
+the installation fingerprint is missing or invalid.
+
+## USB permission setup
+
+Check access to detected EDL USB device nodes:
+
+    python3 -B unoq_edl.py --usb-permissions
+
+If access is denied, review the generated upstream QDL
+udev rules:
+
+    cat vendor/qdl/build/70-qdl.rules
+
+On a supported Ubuntu desktop, install these rules if
+appropriate for your system:
+
+    sudo install -m 0644 vendor/qdl/build/70-qdl.rules /etc/udev/rules.d/70-qdl.rules
+    sudo udevadm control --reload-rules
+
+Reconnect the device in EDL mode and repeat the USB
+permission check.
+
+The upstream rules cover Qualcomm EDL/crashdump devices,
+not exclusively Arduino UNO Q. Desktop uaccess permissions
+may depend on an active local login session.
+
+Do not run backup, restore or firmware acquisition as root.
+Do not use unrestricted USB device permissions.
+
+The restore helper must use its own installation directory.
+External RECOVERY_DIR overrides are not supported.
 
 ## Scope and safety
 
