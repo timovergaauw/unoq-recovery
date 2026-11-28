@@ -172,6 +172,7 @@ class RecoveryApp:
         self.images = {}
         self.connect_image_controls()
         self.refresh_images()
+        self.connect_backup_controls()
 
         self.root.protocol("WM_DELETE_WINDOW", self.request_close)
         self.root.after(100, self.process_events)
@@ -816,6 +817,97 @@ class RecoveryApp:
         except (OSError, ValueError) as exc:
             self.log("Cannot open backup directory: " + str(exc))
 
+    def connect_backup_controls(self):
+        commands = {
+            "backup_preflight": [
+                "bash", "unoq_backup.sh", "--preflight"
+            ],
+            "backup_inventory": [
+                "bash", "unoq_backup.sh", "--list-backups"
+            ]
+        }
+
+        for key, argv in commands.items():
+            self.buttons[key].configure(
+                command=lambda k=key, a=argv:
+                    self.run_interactive(k, a)
+            )
+
+        self.buttons["backup"].configure(
+            command=self.start_backup
+        )
+
+        self.buttons["verify_device"].configure(
+            command=self.verify_selected_backup
+        )
+
+        for key in (
+            "backup_preflight", "backup_inventory",
+            "backup", "verify_device"
+        ):
+            self.enabled_controls.add(key)
+            self.buttons[key].state(["!disabled"])
+
+    def run_interactive(self, key, argv):
+        terminal = [
+            "gnome-terminal", "--wait",
+            "--working-directory=" + str(BASE),
+            "--"
+        ]
+
+        self.run_command(key, terminal + argv)
+
+    def start_backup(self):
+        if self.busy:
+            return
+
+        confirmed = messagebox.askyesno(
+            "Create full backup",
+            "Create a full 32 GB eMMC backup?\\n\\n"
+            "Ensure sufficient free disk space.\\n"
+            "Do not disconnect the device during backup.",
+            parent=self.root
+        )
+
+        if not confirmed:
+            return
+
+        self.run_interactive(
+            "backup",
+            ["bash", "unoq_backup.sh", "--backup"]
+        )
+
+    def verify_selected_backup(self):
+        if self.busy:
+            return
+
+        selected = self.image.get()
+
+        try:
+            images, _ = discover_images(BACKUPS)
+        except (OSError, ValueError) as exc:
+            self.log("Image discovery error: " + str(exc))
+            return
+
+        if selected not in images:
+            messagebox.showwarning(
+                "No eligible image",
+                "Select an eligible backup in the Restore tab.",
+                parent=self.root
+            )
+            return
+
+        image_path = str(images[selected]["path"])
+
+        self.run_interactive(
+            "verify_device",
+            [
+                "bash", "unoq_backup.sh",
+                "--verify-device",
+                "--image", image_path
+            ]
+        )
+
     def run_command(self, key, argv):
         if self.busy:
             return
@@ -920,6 +1012,9 @@ class RecoveryApp:
         else:
             self.operation.set("Failed: " + key)
             self.log(f"Command exit status: {result}")
+
+        if key == "backup":
+            self.refresh_images()
 
         if key == "detect":
             self.device_status.set(
