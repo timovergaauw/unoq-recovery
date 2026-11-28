@@ -173,6 +173,7 @@ class RecoveryApp:
         self.connect_image_controls()
         self.refresh_images()
         self.connect_backup_controls()
+        self.connect_restore_controls()
 
         self.root.protocol("WM_DELETE_WINDOW", self.request_close)
         self.root.after(100, self.process_events)
@@ -908,6 +909,148 @@ class RecoveryApp:
             ]
         )
 
+    def connect_restore_controls(self):
+        commands = {
+            "dry_run": "--dry-run",
+            "dry_run_no_capacity": "--dry-run-no-capacity",
+            "restore_preflight": "--preflight-live",
+            "verify_only": "--verify-only"
+        }
+
+        for key, option in commands.items():
+            self.buttons[key].configure(
+                command=lambda k=key, o=option:
+                    self.run_selected_restore(k, o)
+            )
+            self.enabled_controls.add(key)
+            self.buttons[key].state(["!disabled"])
+
+        self.buttons["restore_inventory"].configure(
+            command=lambda: self.run_interactive(
+                "restore_inventory",
+                ["bash", "unoq_restore.sh", "--list-backups"]
+            )
+        )
+        self.enabled_controls.add("restore_inventory")
+        self.buttons["restore_inventory"].state(["!disabled"])
+
+        self.buttons["validate_image"].configure(
+            command=self.validate_selected_image
+        )
+        self.enabled_controls.add("validate_image")
+        self.buttons["validate_image"].state(["!disabled"])
+
+        self.buttons["flash"].configure(
+            command=self.start_flash
+        )
+        self.enabled_controls.add("flash")
+        self.buttons["flash"].state(["!disabled"])
+
+    def start_flash(self):
+        selected = self.get_selected_image()
+
+        if selected is None:
+            return
+
+        confirmed = messagebox.askyesno(
+            "WARNING: Destructive eMMC restore",
+            "Selected backup:\n"
+            + selected
+            + "\n\n"
+            "Target: Arduino UNO Q, 4 GB RAM / 32 GB eMMC.\n\n"
+            "This operation overwrites the entire eMMC user area.\n"
+            "Existing data on the target will be lost.\n\n"
+            "The restore engine will perform its own safety checks "
+            "and require additional terminal confirmation.\n\n"
+            "Continue to the restore engine?",
+            icon="warning",
+            default="no",
+            parent=self.root
+        )
+
+        if not confirmed:
+            self.log("Restore cancelled by user.")
+            return
+
+        self.run_interactive(
+            "flash",
+            [
+                "bash", "unoq_restore.sh",
+                "--flash", "--image", selected
+            ]
+        )
+
+    def validate_selected_image(self):
+        selected = self.get_selected_image()
+
+        if selected is None:
+            return
+
+        self.image_checksum.set("Verification running")
+
+        self.run_command(
+            "validate_image",
+            [
+                sys.executable, "-B",
+                str(BASE / "unoq_gui.py"),
+                "--validate-image", selected
+            ]
+        )
+
+    def get_selected_image(self):
+        if self.busy:
+            return None
+
+        selected = self.image.get()
+
+        try:
+            images, _ = discover_images(BACKUPS)
+        except (OSError, ValueError) as exc:
+            self.log("Image discovery error: " + str(exc))
+            return None
+
+        if selected not in images:
+            messagebox.showwarning(
+                "No eligible image",
+                "Select an eligible backup image first.",
+                parent=self.root
+            )
+            return None
+
+        return selected
+
+    def run_selected_restore(self, key, option):
+        selected = self.get_selected_image()
+
+        if selected is None:
+            return
+
+        if option not in (
+            "--dry-run",
+            "--dry-run-no-capacity",
+            "--preflight-live",
+            "--verify-only"
+        ):
+            self.log("Unsupported restore operation")
+            return
+
+        if option == "--dry-run-no-capacity":
+            confirmed = messagebox.askyesno(
+                "Capacity check omitted",
+                "Run without checking device capacity?\n\n"
+                "This does not authorize an actual restore.",
+                parent=self.root
+            )
+
+            if not confirmed:
+                return
+
+        self.run_interactive(
+            key,
+            ["bash", "unoq_restore.sh",
+             option, "--image", selected]
+        )
+
     def run_command(self, key, argv):
         if self.busy:
             return
@@ -1013,6 +1156,12 @@ class RecoveryApp:
             self.operation.set("Failed: " + key)
             self.log(f"Command exit status: {result}")
 
+        if key == "validate_image":
+            self.image_checksum.set(
+                "SHA-256 verified" if result == 0
+                else "Validation failed"
+            )
+
         if key == "backup":
             self.refresh_images()
 
@@ -1067,7 +1216,94 @@ class RecoveryApp:
         self.console.configure(state="disabled")
 
 
+def validate_local_image(name):
+    import hashlib
+    import hmac
+
+    try:
+        images, _ = discover_images(BACKUPS)
+
+        if name not in images:
+            raise ValueError("Image is not eligible")
+
+        item = images[name]
+        flags = os.O_RDONLY | os.O_NOFOLLOW
+
+        with os.fdopen(
+            os.open(item["manifest"], flags), "rb"
+        ) as handle:
+            record = handle.read(4097)
+
+        if len(record) > 4096:
+            raise ValueError("Unexpected manifest size")
+
+        match = re.fullmatch(
+            r"([0-9a-fA-F]{64}) [ *](.+)",
+            record.decode("ascii").rstrip("\n")
+        )
+
+        if match is None or match.group(2) != name:
+            raise ValueError("Invalid checksum manifest")
+
+        expected = match.group(1).lower()
+
+        print("Validating:", name, flush=True)
+        print("Reading full image; please wait.", flush=True)
+
+        def identity(info):
+            return (
+                info.st_dev, info.st_ino,
+                info.st_size, info.st_mtime_ns,
+                info.st_ctime_ns
+            )
+
+        with os.fdopen(
+            os.open(item["path"], flags), "rb"
+        ) as handle:
+
+            before = os.fstat(handle.fileno())
+
+            if not stat.S_ISREG(before.st_mode):
+                raise ValueError("Unsafe image file")
+
+            if before.st_size != SUPPORTED_BYTES:
+                raise ValueError("Incorrect image size")
+
+            digest = hashlib.file_digest(
+                handle, "sha256"
+            ).hexdigest()
+
+            after = os.fstat(handle.fileno())
+
+        current = item["path"].lstat()
+
+        if not (
+            identity(before)
+            == identity(after)
+            == identity(current)
+        ):
+            raise ValueError("Image changed during validation")
+
+        if not hmac.compare_digest(digest, expected):
+            raise ValueError("SHA-256 mismatch")
+
+        print("SHA-256:", digest)
+        print("PASS: Image checksum verified")
+        return 0
+
+    except (OSError, ValueError) as exc:
+        print("ERROR:", exc, file=sys.stderr)
+        return 1
+
+
 def main():
+    if len(sys.argv) == 3 and sys.argv[1] == "--validate-image":
+        raise SystemExit(validate_local_image(sys.argv[2]))
+
+    if len(sys.argv) != 1:
+        raise SystemExit("Unsupported GUI arguments")
+
+
     if os.getuid() == 0:
         raise SystemExit(
             "Do not run Arduino UNO Q Recovery as root."
