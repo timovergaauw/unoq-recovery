@@ -28,8 +28,7 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 RECOVERY_DIR="${RECOVERY_DIR:-$SCRIPT_DIR}"
 RECOVERY_DIR="$(cd -- "$RECOVERY_DIR" && pwd -P)"
 BACKUP_DIR="$RECOVERY_DIR/edl-backups"
-DEFAULT_IMAGE="uno-q-emmc-edl-20261118T033516Z-47833.img"
-IMAGE_NAME="$DEFAULT_IMAGE"
+IMAGE_NAME=""
 MODE="${1:---dry-run}"
 
 if [[ "$MODE" == "--list-backups" ]]; then
@@ -45,9 +44,15 @@ elif [[ $# -gt 1 ]]; then
   exit 2
 fi
 
+# Never automatically select a backup for restoration.
+if [[ -z "$IMAGE_NAME" ]]; then
+  printf 'ERROR: Select a backup explicitly using --image BACKUP_FILENAME\\n' >&2
+  printf 'Use --list-backups to display available backups.\\n' >&2
+  exit 2
+fi
+
 # Accept filenames only, never external paths or traversal.
-if [[ "$IMAGE_NAME" == */* || "$IMAGE_NAME" == .* ||
-      "$IMAGE_NAME" != uno-q-emmc-edl-*.img ]]; then
+if [[ ! "$IMAGE_NAME" =~ ^uno-q-emmc-edl-[A-Za-z0-9._-]+\\.img$ ]]; then
   printf 'ERROR: Invalid backup filename: %s\n' "$IMAGE_NAME" >&2
   exit 2
 fi
@@ -63,6 +68,7 @@ TMPDIR_VERIFY=''
 SNAPSHOT_DIR=''
 SOURCE_IMAGE=''
 SOURCE_SHA=''
+VERIFIED_IMAGE_SHA=''
 FLASH_STARTED=0
 WRITE_COMPLETED=0
 READBACK_COMPLETED=0
@@ -156,18 +162,50 @@ exec > "$LOG_PIPE" 2>&1
 rm -f -- "$LOG_PIPE"
 LOG_PIPE=''
 rmdir -- "$LOG_PIPE_DIR"
-LOG_PIPE_DIR='' 
+LOG_PIPE_DIR=''
 printf 'UNO Q raw EDL restore v1.4 | mode=%s | UTC=%s\n' "$MODE" "$(date -u +%FT%TZ)"
 printf 'Image: %s\nLog: %s\n' "$IMAGE" "$LOG_FILE"
 
 # Check that the SHA-256 manifest names precisely the raw EDL image.
 check_backup() {
-  [[ $(stat -c %s -- "$IMAGE") == "$EXPECTED_BYTES" ]] || fail 'Raw EDL image size changed'
-  [[ $(wc -l < "$CHECKSUM") -eq 1 ]] || fail 'Expected one checksum entry'
-  local expected_hash
-  expected_hash=$(awk '$2=="uno-q-emmc-edl-20261118T033516Z-47833.img" && $1 ~ /^[[:xdigit:]]+$/ {print $1}' "$CHECKSUM")
-  [[ "$expected_hash" =~ ^[[:xdigit:]]{64}$ ]] || fail 'Checksum format/name mismatch'
-  (cd "$(dirname -- "$CHECKSUM")" && sha256sum -c -- "$(basename -- "$CHECKSUM")") || fail 'Raw EDL image checksum mismatch'
+  [[ -f "$IMAGE" && -f "$CHECKSUM" &&
+     ! -L "$IMAGE" && ! -L "$CHECKSUM" ]] ||
+    fail 'Invalid image or checksum file'
+
+  [[ $(stat -c %s -- "$IMAGE") == "$EXPECTED_BYTES" ]] ||
+    fail 'Raw EDL image size changed'
+
+  local expected_hash observed_hash
+
+  expected_hash=$(awk -v name="$IMAGE_NAME" '
+    NR == 1 &&
+    NF == 2 &&
+    length($1) == 64 &&
+    $1 ~ /^[[:xdigit:]]+$/ &&
+    ($2 == name || $2 == ("*" name)) {
+      hash = tolower($1)
+    }
+    END {
+      if (NR != 1 || hash == "") exit 1
+      print hash
+    }
+  ' "$CHECKSUM") || fail 'Checksum format/name mismatch'
+
+  observed_hash=$(sha256sum -- "$IMAGE") ||
+    fail 'Could not calculate image SHA-256'
+
+  observed_hash="${observed_hash%% *}"
+
+  [[ "$observed_hash" == "$expected_hash" ]] ||
+    fail 'Raw EDL image checksum mismatch'
+
+  if [[ -n "$VERIFIED_IMAGE_SHA" ]]; then
+    [[ "$expected_hash" == "$VERIFIED_IMAGE_SHA" ]] ||
+      fail 'Backup checksum changed during this operation'
+  fi
+
+  VERIFIED_IMAGE_SHA="$expected_hash"
+  printf 'PASS: Selected raw EDL image SHA-256 verified\n'
 }
 # Only transient missing USB descriptors may be retried. A different readable
 # serial, multiple EDL devices, or any unexpected enumeration is a hard stop.
@@ -237,7 +275,8 @@ check_capacity() {
 # It does not protect against deliberate modification by the same user/root.
 prepare_snapshot() {
   local available
-  available=$(df -PB1 --output=avail "$RECOVERY_DIR" | awk 'NR==2 {print $1}')
+  available=$(LC_ALL=C df -B1 --output=avail "$RECOVERY_DIR" | awk 'NR==2 {print $1}') ||
+    fail 'Free disk space query failed'
   [[ "$available" =~ ^[0-9]+$ ]] || fail 'Could not determine free disk space'
   (( available >= EXPECTED_BYTES + 1073741824 )) || fail 'Insufficient free space for private full-size flash snapshot (requires image size + 1 GiB)'
   SNAPSHOT_DIR=$(mktemp -d "$RECOVERY_DIR/.uno-q-flash-snapshot.XXXXXXXX") || fail 'Could not create private snapshot directory'
@@ -247,9 +286,7 @@ prepare_snapshot() {
   cp --reflink=never --sparse=never -- "$IMAGE" "$SOURCE_IMAGE" || fail 'Snapshot copy failed'
   [[ $(stat -c %s -- "$SOURCE_IMAGE") == "$EXPECTED_BYTES" ]] || fail 'Snapshot size mismatch'
   SOURCE_SHA=$(sha256sum -- "$SOURCE_IMAGE" | awk '{print $1}')
-  local expected_hash
-  expected_hash=$(awk '$2=="uno-q-emmc-edl-20261118T033516Z-47833.img" {print $1}' "$CHECKSUM")
-  [[ "$SOURCE_SHA" == "$expected_hash" ]] || fail 'Snapshot SHA-256 mismatch'
+  [[ "$SOURCE_SHA" == "$VERIFIED_IMAGE_SHA" ]] || fail 'Snapshot SHA-256 mismatch'
   chmod 400 -- "$SOURCE_IMAGE"
   printf 'PASS: Independent raw EDL flash snapshot SHA-256 verified\n'
 }
@@ -261,7 +298,7 @@ check_source_snapshot() {
   [[ "$observed" == "$SOURCE_SHA" ]] || fail 'Flash snapshot checksum changed'
 }
 
-info 'Checking raw EDL image SHA-256' 
+info 'Checking raw EDL image SHA-256'
 check_backup
 info 'Checking UNO Q identity'
 check_device
@@ -281,7 +318,7 @@ info 'Confirming identity after direct QDL read'
 check_device
 
 run_readback() {
-info 'Readback: compare entire user area in 64 MiB chunks' 
+info 'Readback: compare entire user area in 64 MiB chunks'
 TMPDIR_VERIFY=$(mktemp -d)
 READBACK="$TMPDIR_VERIFY/readback.bin"
 TOTAL_CHUNKS=$(((TOTAL_SECTORS + CHUNK_SECTORS - 1) / CHUNK_SECTORS))
@@ -322,7 +359,7 @@ fi
 
 [[ -t 0 && -t 1 ]] || fail 'Flashing requires an interactive terminal'
 printf '\nDANGER: THIS OVERWRITES ALL %s BYTES OF THE UNO Q eMMC USER AREA.\n' "$EXPECTED_BYTES"
-printf 'This raw EDL image was independently readback-verified, but filesystem cleanliness and bootability are unproven.\n'
+printf 'The selected image SHA-256 was verified. Filesystem cleanliness, device provenance and bootability are not established by this checksum.\n'
 printf 'boot0, boot1 and RPMB are NOT restored. A failed write can leave the board unbootable.\n'
 printf 'Capacity was checked earlier in this run, before the recovery wait.\n'
 printf 'Readback will compare every sector; this may take considerable time.\n\n'
