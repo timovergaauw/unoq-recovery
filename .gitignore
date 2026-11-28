@@ -37,3 +37,8 @@ __pycache__/
 .env.*
 *.pem
 *.key
+
+# Private recovery and dependency artifacts
+/.uno-q-flash-snapshot.*/
+/.dependency-state-*
+/unoq-device.conf
