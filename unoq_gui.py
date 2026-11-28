@@ -7,6 +7,9 @@ import queue
 import threading
 import subprocess
 import shlex
+import re
+import stat
+from datetime import datetime
 import tkinter as tk
 from tkinter import ttk, messagebox
 from pathlib import Path
@@ -17,6 +20,73 @@ BACKUPS = BASE / "edl-backups"
 SUPPORTED_BYTES = 31268536320
 SUPPORTED_MODEL = "Arduino UNO Q — 4 GB RAM / 32 GB eMMC"
 GUI_VERSION = "1.0.0-dev"
+
+IMAGE_PATTERN = re.compile(
+    r"uno-q-emmc-edl-[A-Za-z0-9._-]+\.img"
+)
+
+
+def discover_images(directory):
+    """Collect eligible local images without reading image contents."""
+
+    images = {}
+    rejected = []
+
+    try:
+        directory_stat = directory.lstat()
+    except FileNotFoundError:
+        return images, rejected
+
+    if not stat.S_ISDIR(directory_stat.st_mode):
+        raise ValueError("Unsafe backup directory")
+
+    for path in directory.iterdir():
+        if not path.name.endswith(".img"):
+            continue
+
+        try:
+            if not IMAGE_PATTERN.fullmatch(path.name):
+                raise ValueError("Unsupported filename")
+
+            info = path.lstat()
+
+            if not stat.S_ISREG(info.st_mode):
+                raise ValueError("Not a regular file")
+
+            if info.st_size != SUPPORTED_BYTES:
+                raise ValueError("Unsupported image size")
+
+            manifest = path.with_name(
+                path.name + ".sha256"
+            )
+
+            manifest_info = manifest.lstat()
+
+            if not stat.S_ISREG(manifest_info.st_mode):
+                raise ValueError("Unsafe checksum manifest")
+
+            images[path.name] = {
+                "path": path,
+                "size": info.st_size,
+                "mtime": info.st_mtime,
+                "manifest": manifest
+            }
+
+        except (OSError, ValueError) as exc:
+            rejected.append((path.name, str(exc)))
+
+    images = dict(
+        sorted(
+            images.items(),
+            key=lambda item: (
+                item[1]["mtime"], item[0]
+            ),
+            reverse=True
+        )
+    )
+
+    return images, rejected
+
 
 
 class RecoveryApp:
@@ -74,6 +144,7 @@ class RecoveryApp:
         )
 
         self.image = tk.StringVar()
+        self.image_date = tk.StringVar(value="")
 
         self.image_size = tk.StringVar(
             value="No image selected"
@@ -98,6 +169,10 @@ class RecoveryApp:
 
         self.build_interface()
         self.connect_diagnostics()
+        self.images = {}
+        self.connect_image_controls()
+        self.refresh_images()
+
         self.root.protocol("WM_DELETE_WINDOW", self.request_close)
         self.root.after(100, self.process_events)
 
@@ -481,6 +556,14 @@ class RecoveryApp:
             textvariable=self.image_checksum
         ).grid(row=2, column=1, sticky="w")
 
+        ttk.Label(
+            tab,
+            textvariable=self.image_date
+        ).grid(
+            row=9, column=0,
+            columnspan=2, sticky="w"
+        )
+
         self.add_button(
             tab, "refresh_images",
             "Refresh image list", 3, 0
@@ -641,6 +724,98 @@ class RecoveryApp:
         except OSError as exc:
             self.log("Monitoring error: " + str(exc))
 
+    def connect_image_controls(self):
+        self.buttons["refresh_images"].configure(
+            command=self.refresh_images
+        )
+
+        self.buttons["open_backups"].configure(
+            command=self.open_backup_directory
+        )
+
+        for key in ("refresh_images", "open_backups"):
+            self.enabled_controls.add(key)
+            self.buttons[key].state(["!disabled"])
+
+        self.image_dropdown.bind(
+            "<<ComboboxSelected>>",
+            self.update_image_details
+        )
+
+    def refresh_images(self):
+        if self.busy:
+            return
+
+        previous = self.image.get()
+
+        try:
+            self.images, rejected = discover_images(BACKUPS)
+        except (OSError, ValueError) as exc:
+            self.images = {}
+            rejected = []
+            self.log("Backup discovery error: " + str(exc))
+
+        names = tuple(self.images)
+        self.image_dropdown.configure(values=names)
+
+        if previous in self.images:
+            self.image.set(previous)
+        elif names:
+            self.image.set(names[0])
+        else:
+            self.image.set("")
+
+        self.update_image_details()
+
+        self.log(f"Eligible backup images found: {len(names)}")
+
+        for name, reason in rejected:
+            self.log(f"Excluded image: {name}: {reason}")
+
+    def update_image_details(self, event=None):
+        item = self.images.get(self.image.get())
+
+        if item is None:
+            self.image_size.set("No image selected")
+            self.image_checksum.set("Not checked")
+            self.image_date.set("")
+            return
+
+        self.image_size.set(
+            f"Size: {item['size']:,} bytes"
+        )
+
+        self.image_checksum.set(
+            "SHA-256 manifest present — not verified"
+        )
+
+        modified = datetime.fromtimestamp(
+            item["mtime"]
+        ).strftime("%Y-%m-%d %H:%M:%S")
+
+        self.image_date.set("Modified: " + modified)
+
+    def open_backup_directory(self):
+        if self.busy:
+            return
+
+        try:
+            info = BACKUPS.lstat()
+
+            if not stat.S_ISDIR(info.st_mode):
+                raise ValueError("Unsafe backup directory")
+
+            subprocess.Popen(
+                ["xdg-open", str(BACKUPS)],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                shell=False
+            )
+
+        except (OSError, ValueError) as exc:
+            self.log("Cannot open backup directory: " + str(exc))
+
     def run_command(self, key, argv):
         if self.busy:
             return
@@ -649,6 +824,8 @@ class RecoveryApp:
 
         for button in self.buttons.values():
             button.state(["disabled"])
+
+        self.image_dropdown.state(["disabled"])
 
         self.operation.set("Running: " + key)
         self.progressbar.configure(mode="indeterminate")
@@ -729,6 +906,10 @@ class RecoveryApp:
         self.progress.set(0)
 
         self.busy = False
+
+        self.image_dropdown.state(
+            ["!disabled", "readonly"]
+        )
 
         for name in self.enabled_controls:
             self.buttons[name].state(["!disabled"])
