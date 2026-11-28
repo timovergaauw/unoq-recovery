@@ -1,6 +1,6 @@
 # Arduino UNO Q Recovery
 
-## Local Firmware Acquisition edition
+## v0.2.0-beta — Local Firmware Acquisition edition
 
 Linux recovery utility for Arduino UNO Q.
 
@@ -195,9 +195,10 @@ but the final physical restore has not been performed.
 The local acquisition modules and dependency installer
 have passed their initial integration and build checks.
 
-Fresh automatic network acquisition testing is pending.
+Fresh automatic network acquisition testing passed
+during the Local Firmware Acquisition implementation.
 
-This is a development source distribution, not a certified
+This is a beta source distribution, not a certified
 production release.
 
 ## Local Firmware Acquisition validation
@@ -221,24 +222,73 @@ Verified functionality:
 - Local compilation of QDL and the modified no-reset plugin.
 - Clean source distribution without proprietary firmware.
 
-## Development status
+## Beta stabilization
 
-This is a development release.
+Completed on 2026-11-28.
 
-The existing backup engine was previously validated against
-an older backup and actual eMMC data.
+The following stabilization corrections are included:
 
-Restore logic and safety checks were previously tested.
-A final physical restore has not been performed.
+- Explicit restore image selection and checksum validation.
+- Shared exclusive backup, restore and installation locking.
+- Serial-targeted read-only eMMC capacity queries.
+- Supported storage geometry enforcement.
+- Atomic firmware cache publication and incomplete cache recovery.
+- Explicit licence refusal handling.
+- Recoverable dependency installation.
+- Dependency fingerprint validation before binary execution.
+- Guided private device configuration.
+- Installation readiness enforcement before firmware acquisition.
+- Passive USB permission diagnostics.
 
-Known limitations:
+## Quick start
 
-- Fixed supported eMMC geometry of 31268536320 bytes.
-- Existing restore filename and operation-locking limitations.
-- Interrupted cache publication and installation recovery.
-- Verified archives and preserved incomplete caches may remain after licence refusal.
-- Manual device configuration and USB permission setup.
-- No automatic support for other Qualcomm devices.
+After installing the Ubuntu system dependencies:
+
+    bash install-dependencies.sh
+    python3 -B unoq_edl.py --configure
+    bash unoq_backup.sh --status
+
+Display available commands:
+
+    bash unoq_backup.sh --help
+    bash unoq_restore.sh --help
+
+Run a read-only backup preflight:
+
+    bash unoq_backup.sh --preflight
+
+Create a raw eMMC user-area backup:
+
+    bash unoq_backup.sh --backup
+
+List available restore images:
+
+    bash unoq_restore.sh --list-backups
+
+Restore requires explicit image selection.
+Review the restore help and safety warnings before use.
+
+## Known limitations
+
+- Only the measured 32 GB eMMC geometry of 31268536320 bytes
+  is currently enabled.
+- Actual 16 GB eMMC geometry remains unverified.
+- The revised serial-targeted capacity query has passed offline
+  validation but has not undergone live hardware validation.
+- The existing backup engine was previously validated against
+  actual eMMC data and an older backup.
+- Restore logic and safety checks were previously tested.
+  A final physical destructive restore has not been performed.
+- USB permission diagnostics have been tested with simulated access.
+- Optional upstream C unit tests require cmocka.
+- Verified archives and preserved incomplete caches may remain
+  after licence refusal.
+- Dependency fingerprints detect local installation changes but
+  do not authenticate against a malicious local user.
+- Operation locking applies within one installation and does
+  not control external QDL tools.
+- Interrupted downloads restart rather than resume.
+- Other Qualcomm devices are unsupported.
 
 The tool backs up the accessible eMMC user area, not the
 separate STM32 microcontroller, RPMB, hardware boot areas

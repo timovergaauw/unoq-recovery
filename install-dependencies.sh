@@ -88,6 +88,9 @@ fingerprint() {
 }
 
 validate_binaries() {
+    [[ ! -L "$QDL/build" &&
+       ! -L "$PLUGIN/build-no-reset" ]] || return 1
+
     [[ -f "$QDL_BIN" && -x "$QDL_BIN" &&
        ! -L "$QDL_BIN" ]] || return 1
 
@@ -107,9 +110,10 @@ validate_binaries() {
     [[ "$output" == *"the 'serial' parameter is required"* ]]
 }
 
-if [[ -f "$STATE" ]] && validate_binaries; then
+if [[ -f "$STATE" ]]; then
     if current=$(fingerprint) &&
-       [[ "$current" == "$(cat -- "$STATE")" ]]; then
+       [[ "$current" == "$(cat -- "$STATE")" ]] &&
+       validate_binaries; then
 
         echo "PASS: Existing dependency installation verified"
         echo "No rebuild required."
