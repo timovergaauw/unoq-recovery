@@ -505,3 +505,74 @@ v0.3.1-beta with verified dependencies.
 
 Native restore transfer reporting remains physically
 untested. The release retains its beta designation.
+
+## v1.0.0 - Stable release
+
+Released November 28, 2026.
+
+This stable release promotes the physically validated
+v0.3.2-beta application without functional changes
+to the recovery engines or bundled dependencies.
+
+### Supported hardware
+
+Arduino UNO Q with 4 GB RAM and 32 GB eMMC.
+
+Supported eMMC user area:
+- 31,268,536,320 bytes
+- 61,071,360 sectors of 512 bytes
+
+### Validated functionality
+
+- Full raw eMMC user-area backup.
+- Full physical restoration.
+- Complete readback comparison.
+- SHA-256 image validation.
+- Automatic official firmware acquisition.
+- Local dependency installation.
+- Device identity and capacity checks.
+- Protected independent restore source snapshot.
+- Graphical operation progress, speed and ETA.
+- Native physical write transfer reporting.
+- Expandable operation console.
+
+### Final physical acceptance results
+
+- Total restoration duration: 37 minutes 47 seconds.
+- Physical write duration: 10 minutes 30 seconds.
+- Average physical write speed: 47.3 MiB/s.
+- All 61,071,360 sectors transferred.
+- All 466 readback chunks passed.
+- Final restoration success confirmed.
+- Normal boot and application access confirmed by tester.
+
+### Scope and limitations
+
+Only the specified Arduino UNO Q configuration has
+been physically validated.
+
+Restoration covers the eMMC user area, not boot0,
+boot1, RPMB, OTP, fuses, external storage or separate
+microcontroller firmware.
+
+Transfer progress measures completed USB transfers.
+Successful restoration requires final write
+acknowledgement and complete readback verification.
+
+Local checksum validation has determinate progress.
+Some internal restore preparation phases remain
+indeterminate.
+
+The final GUI operation label may retain its initial
+preparation wording. The image status may continue
+to show an unverified manifest after the restore
+engine has independently verified the image.
+
+These display limitations do not change the
+recovery engine's verification requirements.
+
+Optional upstream cmocka tests were not executed
+because cmocka was unavailable on the test system.
+
+No proprietary firmware, personal backup images,
+device configuration or private logs are distributed.

@@ -20,7 +20,7 @@ BACKUPS = BASE / "edl-backups"
 
 SUPPORTED_BYTES = 31268536320
 SUPPORTED_MODEL = "Arduino UNO Q — 4 GB RAM / 32 GB eMMC"
-GUI_VERSION = "0.3.2-beta"
+GUI_VERSION = "1.0.0"
 
 IMAGE_PATTERN = re.compile(
     r"uno-q-emmc-edl-[A-Za-z0-9._-]+\.img"
